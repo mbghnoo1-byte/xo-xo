@@ -2,7 +2,9 @@ package com.xo.app.crypto
 
 import android.util.Base64
 import org.json.JSONObject
+import java.security.MessageDigest
 import java.security.SecureRandom
+import java.util.concurrent.ConcurrentHashMap
 import javax.crypto.Cipher
 import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.GCMParameterSpec
@@ -10,8 +12,9 @@ import javax.crypto.spec.PBEKeySpec
 import javax.crypto.spec.SecretKeySpec
 
 object BondCrypto {
-    // Matches www/index.html: _k = [66,79,78,68,50,48,50,54,69,50,69,69]
-    private const val PASSPHRASE = "BOND2026E2EE"
+    // Matches www/index.html for default room compatibility
+    private const val DEFAULT_PIN = "1201"
+    private const val DEFAULT_PASSPHRASE = "BOND2026E2EE"
     private const val SALT = "bond_s_v5"
     private const val ITERATIONS = 100_000
     private const val KEY_LENGTH_BITS = 256
@@ -19,16 +22,21 @@ object BondCrypto {
     private const val GCM_TAG_BITS = 128
 
     private val secureRandom = SecureRandom()
+    private val keyCache = ConcurrentHashMap<String, SecretKeySpec>()
 
-    @Volatile
-    private var cachedKey: SecretKeySpec? = null
+    fun sha256RoomId(pin: String): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest(pin.trim().toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(it) }.take(16)
+    }
 
-    fun getKey(): SecretKeySpec {
-        cachedKey?.let { return it }
+    fun getKeyForPin(pin: String = DEFAULT_PIN): SecretKeySpec {
+        val passphrase = if (pin == DEFAULT_PIN || pin.isBlank()) DEFAULT_PASSPHRASE else "BOND_ROOM_$pin"
+        keyCache[passphrase]?.let { return it }
         synchronized(this) {
-            cachedKey?.let { return it }
+            keyCache[passphrase]?.let { return it }
             val spec = PBEKeySpec(
-                PASSPHRASE.toCharArray(),
+                passphrase.toCharArray(),
                 SALT.toByteArray(Charsets.UTF_8),
                 ITERATIONS,
                 KEY_LENGTH_BITS
@@ -36,18 +44,20 @@ object BondCrypto {
             val factory = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
             val raw = factory.generateSecret(spec).encoded
             val key = SecretKeySpec(raw, "AES")
-            cachedKey = key
+            keyCache[passphrase] = key
             return key
         }
     }
 
-    fun encryptJson(payload: JSONObject): JSONObject {
+    fun getKey(): SecretKeySpec = getKeyForPin(DEFAULT_PIN)
+
+    fun encryptJson(payload: JSONObject, pin: String = DEFAULT_PIN): JSONObject {
         val plaintext = payload.toString().toByteArray(Charsets.UTF_8)
         val iv = ByteArray(GCM_IV_LENGTH)
         secureRandom.nextBytes(iv)
 
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.ENCRYPT_MODE, getKey(), GCMParameterSpec(GCM_TAG_BITS, iv))
+        cipher.init(Cipher.ENCRYPT_MODE, getKeyForPin(pin), GCMParameterSpec(GCM_TAG_BITS, iv))
         val ciphertext = cipher.doFinal(plaintext)
 
         return JSONObject().apply {
@@ -56,7 +66,7 @@ object BondCrypto {
         }
     }
 
-    fun decryptJson(encrypted: JSONObject?): JSONObject? {
+    fun decryptJson(encrypted: JSONObject?, pin: String = DEFAULT_PIN): JSONObject? {
         if (encrypted == null) return null
         return try {
             val ivB64 = encrypted.optString("iv", "")
@@ -65,7 +75,7 @@ object BondCrypto {
                 val iv = Base64.decode(ivB64, Base64.DEFAULT)
                 val ct = Base64.decode(ctB64, Base64.DEFAULT)
                 val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-                cipher.init(Cipher.DECRYPT_MODE, getKey(), GCMParameterSpec(GCM_TAG_BITS, iv))
+                cipher.init(Cipher.DECRYPT_MODE, getKeyForPin(pin), GCMParameterSpec(GCM_TAG_BITS, iv))
                 val plain = cipher.doFinal(ct)
                 JSONObject(String(plain, Charsets.UTF_8))
             } else {

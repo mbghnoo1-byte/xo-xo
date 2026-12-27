@@ -8,8 +8,7 @@ class PreferencesStore(context: Context) {
     private val prefs = context.getSharedPreferences("xo_native_prefs", Context.MODE_PRIVATE)
 
     companion object {
-        // Default PIN "1201" -> "27,24,26,27"
-        const val DEFAULT_PIN_SIG = "27,24,26,27"
+        const val DEFAULT_PIN = "1201"
         private const val MAX_ATTEMPTS = 5
         private const val LOCK_DURATION_MS = 60_000L
     }
@@ -32,19 +31,35 @@ class PreferencesStore(context: Context) {
         set(value) = prefs.edit().putString("uid", value).apply()
 
     var username: String
-        get() = prefs.getString("username", if (isArabic) "لاعب" else "Player") ?: "Player"
+        get() = prefs.getString("username", if (isArabic) "لاعب XO" else "XO Player") ?: "XO Player"
         set(value) = prefs.edit().putString("username", value.trim().take(40)).apply()
 
     var bio: String
         get() = prefs.getString("bio", "") ?: ""
         set(value) = prefs.edit().putString("bio", value.trim().take(120)).apply()
 
-    var pinSig: String
-        get() = prefs.getString("pin_sig", DEFAULT_PIN_SIG) ?: DEFAULT_PIN_SIG
-        set(value) = prefs.edit().putString("pin_sig", value).apply()
+    var avatar: String?
+        get() = prefs.getString("avatar", null)?.ifBlank { null }
+        set(value) = prefs.edit().putString("avatar", value).apply()
+
+    var currentRoomPin: String
+        get() = prefs.getString("room_pin", DEFAULT_PIN) ?: DEFAULT_PIN
+        set(value) {
+            val clean = value.trim()
+            if (clean.length >= 4) {
+                prefs.edit()
+                    .putString("room_pin", clean)
+                    .putString("room_id", BondCrypto.sha256RoomId(clean))
+                    .apply()
+            }
+        }
+
+    val currentRoomId: String
+        get() = prefs.getString("room_id", null)?.ifBlank { null }
+            ?: BondCrypto.sha256RoomId(currentRoomPin)
 
     var chatThemeId: String
-        get() = prefs.getString("chat_theme", ChatThemePalette.MIDNIGHT.id) ?: ChatThemePalette.MIDNIGHT.id
+        get() = prefs.getString("chat_theme", ChatThemePalette.TELEGRAM.id) ?: ChatThemePalette.TELEGRAM.id
         set(value) = prefs.edit().putString("chat_theme", value).apply()
 
     var alertsEnabled: Boolean
@@ -63,25 +78,20 @@ class PreferencesStore(context: Context) {
         get() = prefs.getLong("last_notified_activity", 0L)
         set(value) = prefs.edit().putLong("last_notified_activity", value).apply()
 
-    var lastPhraseIndex: Int
-        get() = prefs.getInt("last_phrase_idx", -1)
-        set(value) = prefs.edit().putInt("last_phrase_idx", value).apply()
-
-    fun verifyPin(pin: String): Boolean {
-        val now = System.currentTimeMillis()
-        if (getPinLockRemainingMs() > 0L) return false
-        val ok = BondCrypto.pinSignature(pin) == pinSig
-        if (ok) {
-            prefs.edit().putInt("pin_fails", 0).putLong("pin_lock_until", 0L).apply()
-        } else {
+    fun unlockRoomWithPin(pin: String): Boolean {
+        val clean = pin.trim()
+        if (clean.length < 4 || !clean.all { it.isDigit() }) {
             val fails = prefs.getInt("pin_fails", 0) + 1
-            val lockUntil = if (fails >= MAX_ATTEMPTS) now + LOCK_DURATION_MS else 0L
+            val lockUntil = if (fails >= MAX_ATTEMPTS) System.currentTimeMillis() + LOCK_DURATION_MS else 0L
             prefs.edit()
                 .putInt("pin_fails", if (fails >= MAX_ATTEMPTS) 0 else fails)
                 .putLong("pin_lock_until", lockUntil)
                 .apply()
+            return false
         }
-        return ok
+        prefs.edit().putInt("pin_fails", 0).putLong("pin_lock_until", 0L).apply()
+        currentRoomPin = clean
+        return true
     }
 
     fun getPinLockRemainingMs(): Long {

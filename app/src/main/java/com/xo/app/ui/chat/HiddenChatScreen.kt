@@ -11,16 +11,22 @@ import android.util.Base64
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -28,16 +34,22 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import com.xo.app.data.*
+import com.xo.app.ui.components.AppleEmoji
+import com.xo.app.ui.components.AppleEmojiMap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -52,7 +64,6 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HiddenChatScreen(
     prefs: PreferencesStore,
@@ -64,6 +75,10 @@ fun HiddenChatScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
+
+    val roomId = remember { prefs.currentRoomId }
+    val roomPin = remember { prefs.currentRoomPin }
+    val myUid = remember { prefs.uid }
 
     var themeId by remember { mutableStateOf(prefs.chatThemeId) }
     val palette = remember(themeId) { ChatThemePalette.fromId(themeId) }
@@ -81,25 +96,28 @@ fun HiddenChatScreen(
     var editingMsg by remember { mutableStateOf<ChatMessage?>(null) }
     var selectedMsg by remember { mutableStateOf<ChatMessage?>(null) }
     var viewingImageB64 by remember { mutableStateOf<String?>(null) }
+    var viewingProfile by remember { mutableStateOf<ChatUser?>(null) }
 
+    var showEmojiDrawer by remember { mutableStateOf(false) }
+    var showMenu by remember { mutableStateOf(false) }
     var showSearch by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
     var showThemeDialog by remember { mutableStateOf(false) }
     var showTimerDialog by remember { mutableStateOf(false) }
+    var showMyProfileDialog by remember { mutableStateOf(false) }
+    var showMembersDialog by remember { mutableStateOf(false) }
     var disappearSec by remember { mutableLongStateOf(prefs.disappearSeconds) }
 
-    // Voice recording state
+    // Voice recording
     var isRecording by remember { mutableStateOf(false) }
     var recordStartMs by remember { mutableLongStateOf(0L) }
     var recorderRef by remember { mutableStateOf<MediaRecorder?>(null) }
     var recordFileRef by remember { mutableStateOf<File?>(null) }
 
-    // Voice playback state
+    // Voice playback
     var playingKey by remember { mutableStateOf<String?>(null) }
     var playbackSpeed by remember { mutableFloatStateOf(1.0f) }
     var playerRef by remember { mutableStateOf<MediaPlayer?>(null) }
-
-    val myUid = remember { prefs.uid }
 
     fun stopAudioPlayback() {
         try {
@@ -111,6 +129,18 @@ fun HiddenChatScreen(
         playingKey = null
     }
 
+    suspend fun syncNow() {
+        FirebaseRestClient.pingPresence(myUid, roomId)
+        FirebaseRestClient.pingReadReceipt(myUid, roomId)
+        messages = FirebaseRestClient.fetchMessages(roomId, roomPin)
+        users = FirebaseRestClient.fetchUsers(roomId, roomPin)
+        presence = FirebaseRestClient.fetchPresence(roomId)
+        typingUids = FirebaseRestClient.fetchTyping(myUid, roomId)
+        reads = FirebaseRestClient.fetchReads(roomId)
+        pinned = FirebaseRestClient.fetchPinned(roomId)
+        incomingCall = FirebaseRestClient.fetchCallState(roomId)
+    }
+
     DisposableEffect(Unit) {
         onDispose {
             stopAudioPlayback()
@@ -118,40 +148,23 @@ fun HiddenChatScreen(
         }
     }
 
-    // Periodic Firebase sync
-    LaunchedEffect(Unit) {
-        FirebaseRestClient.upsertUser(myUid, prefs.username, prefs.bio)
+    LaunchedEffect(roomId) {
+        FirebaseRestClient.upsertUser(myUid, prefs.username, prefs.bio, prefs.avatar, roomId, roomPin)
         while (isActive) {
-            FirebaseRestClient.pingPresence(myUid)
-            FirebaseRestClient.pingReadReceipt(myUid)
-            val msgs = FirebaseRestClient.fetchMessages()
-            val u = FirebaseRestClient.fetchUsers()
-            val p = FirebaseRestClient.fetchPresence()
-            val t = FirebaseRestClient.fetchTyping(myUid)
-            val r = FirebaseRestClient.fetchReads()
-            val pin = FirebaseRestClient.fetchPinned()
-            val call = FirebaseRestClient.fetchCallState()
-
-            messages = msgs
-            users = u
-            presence = p
-            typingUids = t
-            reads = r
-            pinned = pin
-            incomingCall = call
+            syncNow()
             delay(2_500L)
         }
     }
 
+    val otherUsers = remember(users, myUid) { users.values.filter { it.uid != myUid } }
+    val primaryPeer = otherUsers.firstOrNull()
     val onlineCount = remember(presence, myUid) {
         val now = System.currentTimeMillis()
         presence.count { (uid, ts) -> uid != myUid && (now - ts) < 30_000L }
     }
-
     val otherReadTs = remember(reads, myUid) {
         reads.filterKeys { it != myUid }.values.maxOrNull() ?: 0L
     }
-
     val displayedMessages = remember(messages, searchQuery) {
         if (searchQuery.isBlank()) messages
         else messages.filter { it.text.contains(searchQuery, ignoreCase = true) }
@@ -160,24 +173,7 @@ fun HiddenChatScreen(
     val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
         if (uri != null) {
             scope.launch {
-                val b64 = withContext(Dispatchers.IO) {
-                    try {
-                        val stream = context.contentResolver.openInputStream(uri) ?: return@withContext null
-                        val bmp = BitmapFactory.decodeStream(stream)
-                        stream.close()
-                        if (bmp == null) return@withContext null
-                        val maxDim = 960
-                        val scale = minOf(maxDim.toFloat() / bmp.width, maxDim.toFloat() / bmp.height, 1f)
-                        val scaled = if (scale < 1f) {
-                            Bitmap.createScaledBitmap(bmp, (bmp.width * scale).toInt(), (bmp.height * scale).toInt(), true)
-                        } else bmp
-                        val out = ByteArrayOutputStream()
-                        scaled.compress(Bitmap.CompressFormat.JPEG, 72, out)
-                        "data:image/jpeg;base64," + Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
-                    } catch (_: Exception) {
-                        null
-                    }
-                }
+                val b64 = compressUriToBase64(context, uri, 960, 72)
                 if (b64 != null) {
                     val now = System.currentTimeMillis()
                     FirebaseRestClient.sendMessage(
@@ -185,13 +181,16 @@ fun HiddenChatScreen(
                             fbKey = "",
                             from = myUid,
                             senderName = prefs.username,
-                            text = if (isArabic) "📷 صورة" else "📷 Photo",
+                            text = if (isArabic) "صورة" else "Photo",
                             time = now,
                             type = "image",
                             mediaData = b64,
                             expiresAt = if (disappearSec > 0) now + disappearSec * 1000L else 0L
-                        )
+                        ),
+                        roomId,
+                        roomPin
                     )
+                    syncNow()
                 }
             }
         }
@@ -201,14 +200,15 @@ fun HiddenChatScreen(
         val text = input.trim()
         if (text.isEmpty()) return
         input = ""
+        showEmojiDrawer = false
         val editTarget = editingMsg
         val replyTarget = replyTo
         editingMsg = null
         replyTo = null
         scope.launch {
-            FirebaseRestClient.setTyping(myUid, false)
+            FirebaseRestClient.setTyping(myUid, false, roomId)
             if (editTarget != null) {
-                FirebaseRestClient.editMessage(editTarget, text)
+                FirebaseRestClient.editMessage(editTarget, text, roomId, roomPin)
             } else {
                 val now = System.currentTimeMillis()
                 FirebaseRestClient.sendMessage(
@@ -222,11 +222,14 @@ fun HiddenChatScreen(
                         replyToKey = replyTarget?.fbKey,
                         replyToText = replyTarget?.text?.take(80),
                         expiresAt = if (disappearSec > 0) now + disappearSec * 1000L else 0L
-                    )
+                    ),
+                    roomId,
+                    roomPin
                 )
-                if (displayedMessages.isNotEmpty()) {
-                    listState.animateScrollToItem(displayedMessages.size)
-                }
+            }
+            syncNow()
+            if (displayedMessages.isNotEmpty()) {
+                listState.animateScrollToItem(displayedMessages.size)
             }
         }
     }
@@ -278,14 +281,17 @@ fun HiddenChatScreen(
                             fbKey = "",
                             from = myUid,
                             senderName = prefs.username,
-                            text = if (isArabic) "🎤 بصمة صوتية" else "🎤 Voice note",
+                            text = if (isArabic) "بصمة صوتية" else "Voice note",
                             time = now,
                             type = "audio",
                             mediaData = b64,
                             audioDurationMs = duration,
                             expiresAt = if (disappearSec > 0) now + disappearSec * 1000L else 0L
-                        )
+                        ),
+                        roomId,
+                        roomPin
                     )
+                    syncNow()
                 }
             }
         }
@@ -347,69 +353,175 @@ fun HiddenChatScreen(
         context.startActivity(Intent.createChooser(intent, if (isArabic) "تصدير نسخة احتياطية" else "Export Backup"))
     }
 
-    Scaffold(
-        containerColor = palette.bg,
-        topBar = {
-            TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = palette.surface),
-                title = {
-                    Column {
-                        Text(
-                            if (isArabic) "المحادثة الآمنة" else "Secure Chat",
-                            color = Color.White,
-                            fontSize = 17.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                        val subtitle = when {
-                            typingUids.isNotEmpty() -> if (isArabic) "يكتب الآن..." else "typing..."
-                            onlineCount > 0 -> if (isArabic) "متصل ($onlineCount)" else "Online ($onlineCount)"
-                            else -> if (isArabic) "مشفّر E2EE" else "Encrypted E2EE"
-                        }
-                        Text(subtitle, color = palette.accent, fontSize = 12.sp)
-                    }
-                },
-                actions = {
-                    IconButton(onClick = { showSearch = !showSearch }) {
-                        Icon(Icons.Default.Search, contentDescription = null, tint = Color.White)
-                    }
-                    IconButton(onClick = { showTimerDialog = true }) {
-                        Icon(Icons.Default.Timer, contentDescription = null, tint = if (disappearSec > 0) palette.accent else Color.White)
-                    }
-                    IconButton(onClick = { showThemeDialog = true }) {
-                        Icon(Icons.Default.Palette, contentDescription = null, tint = Color.White)
-                    }
-                    IconButton(onClick = {
-                        scope.launch {
-                            FirebaseRestClient.startCallSignal(myUid, prefs.username)
-                        }
-                    }) {
-                        Icon(Icons.Default.Call, contentDescription = null, tint = Color.White)
-                    }
-                    IconButton(onClick = { exportBackup() }) {
-                        Icon(Icons.Default.Download, contentDescription = null, tint = Color.White)
-                    }
-                    IconButton(onClick = onQuickHide) {
-                        Icon(Icons.Default.VisibilityOff, contentDescription = "Hide", tint = Color(0xFFF43F5E))
-                    }
-                }
-            )
-        }
-    ) { padding ->
+    // Main Root with Telegram Doodle Background & Proper Insets
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(palette.bg)
+    ) {
+        TelegramDoodleBackground(color = Color.White.copy(alpha = 0.035f))
+
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(padding)
-                .background(palette.bg)
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .imePadding()
         ) {
+            // === FLOATING PILLS HEADER (Telegram Style) ===
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                // Separate circular quick-hide / back button
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .background(palette.surface.copy(alpha = 0.92f))
+                        .border(1.dp, Color.White.copy(alpha = 0.08f), CircleShape)
+                        .clickable(onClick = onQuickHide),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = "Hide",
+                        tint = Color.White,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+
+                // Center pill: Avatar + Room/Peer Name + Status
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(44.dp)
+                        .clip(RoundedCornerShape(22.dp))
+                        .background(palette.surface.copy(alpha = 0.92f))
+                        .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(22.dp))
+                        .clickable { showMembersDialog = true }
+                        .padding(horizontal = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    AvatarCircle(
+                        base64 = primaryPeer?.avatar ?: prefs.avatar,
+                        name = primaryPeer?.name ?: "XO",
+                        size = 30.dp,
+                        accent = palette.accent
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = primaryPeer?.name ?: (if (isArabic) "غرفة #${roomId.take(4)}" else "Room #${roomId.take(4)}"),
+                            color = Color.White,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        val subtitle = when {
+                            typingUids.isNotEmpty() -> if (isArabic) "يكتب الآن..." else "typing..."
+                            onlineCount > 0 -> if (isArabic) "متصل ($onlineCount)" else "online ($onlineCount)"
+                            else -> if (isArabic) "آخر ظهور كان قريباً" else "last seen recently"
+                        }
+                        Text(
+                            text = subtitle,
+                            color = if (onlineCount > 0 || typingUids.isNotEmpty()) palette.accent else Color(0xFF94A3B8),
+                            fontSize = 10.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                // Side pill: ONLY Call + More (3 dots)
+                Box {
+                    Row(
+                        modifier = Modifier
+                            .height(44.dp)
+                            .clip(RoundedCornerShape(22.dp))
+                            .background(palette.surface.copy(alpha = 0.92f))
+                            .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(22.dp))
+                            .padding(horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        IconButton(
+                            onClick = { scope.launch { FirebaseRestClient.startCallSignal(myUid, prefs.username, roomId) } },
+                            modifier = Modifier.size(36.dp)
+                        ) {
+                            Icon(Icons.Default.Call, contentDescription = null, tint = Color.White, modifier = Modifier.size(19.dp))
+                        }
+                        IconButton(
+                            onClick = { showMenu = true },
+                            modifier = Modifier.size(36.dp)
+                        ) {
+                            Icon(Icons.Default.MoreVert, contentDescription = null, tint = Color.White, modifier = Modifier.size(19.dp))
+                        }
+                    }
+
+                    DropdownMenu(
+                        expanded = showMenu,
+                        onDismissRequest = { showMenu = false },
+                        modifier = Modifier.background(palette.surface)
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text(if (isArabic) "بحث" else "Search", color = Color.White) },
+                            leadingIcon = { Icon(Icons.Default.Search, null, tint = palette.accent) },
+                            onClick = { showSearch = !showSearch; showMenu = false }
+                        )
+                        DropdownMenuItem(
+                            text = { Text(if (isArabic) "مزامنة" else "Sync", color = Color.White) },
+                            leadingIcon = { Icon(Icons.Default.Sync, null, tint = palette.accent) },
+                            onClick = { scope.launch { syncNow() }; showMenu = false }
+                        )
+                        DropdownMenuItem(
+                            text = { Text(if (isArabic) "ثيم المحادثة" else "Chat Theme", color = Color.White) },
+                            leadingIcon = { Icon(Icons.Default.Palette, null, tint = palette.accent) },
+                            onClick = { showThemeDialog = true; showMenu = false }
+                        )
+                        DropdownMenuItem(
+                            text = { Text(if (isArabic) "الرسائل المؤقتة" else "Disappearing", color = Color.White) },
+                            leadingIcon = { Icon(Icons.Default.Timer, null, tint = palette.accent) },
+                            onClick = { showTimerDialog = true; showMenu = false }
+                        )
+                        DropdownMenuItem(
+                            text = { Text(if (isArabic) "ملفي الشخصي" else "My Profile", color = Color.White) },
+                            leadingIcon = { Icon(Icons.Default.Person, null, tint = palette.accent) },
+                            onClick = { showMyProfileDialog = true; showMenu = false }
+                        )
+                        DropdownMenuItem(
+                            text = { Text(if (isArabic) "تصدير النسخة" else "Export Backup", color = Color.White) },
+                            leadingIcon = { Icon(Icons.Default.Download, null, tint = palette.accent) },
+                            onClick = { exportBackup(); showMenu = false }
+                        )
+                        DropdownMenuItem(
+                            text = { Text(if (isArabic) "حذف الكل" else "Clear All", color = Color(0xFFF43F5E)) },
+                            leadingIcon = { Icon(Icons.Default.DeleteSweep, null, tint = Color(0xFFF43F5E)) },
+                            onClick = {
+                                scope.launch {
+                                    FirebaseRestClient.clearAllMessages(roomId)
+                                    syncNow()
+                                }
+                                showMenu = false
+                            }
+                        )
+                    }
+                }
+            }
+
             if (showSearch) {
                 OutlinedTextField(
                     value = searchQuery,
                     onValueChange = { searchQuery = it },
                     placeholder = { Text(if (isArabic) "بحث في الرسائل..." else "Search messages...") },
                     singleLine = true,
+                    shape = RoundedCornerShape(22.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                        .padding(horizontal = 12.dp, vertical = 4.dp)
                 )
             }
 
@@ -417,17 +529,15 @@ fun HiddenChatScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 4.dp)
+                        .clip(RoundedCornerShape(14.dp))
                         .background(Color(0xFF064E3B))
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        if (isArabic) "مكالمة صوتية نشطة" else "Voice call active",
-                        color = Color.White,
-                        fontWeight = FontWeight.Bold
-                    )
-                    TextButton(onClick = { scope.launch { FirebaseRestClient.endCallSignal() } }) {
+                    Text(if (isArabic) "مكالمة صوتية نشطة" else "Voice call active", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    TextButton(onClick = { scope.launch { FirebaseRestClient.endCallSignal(roomId); syncNow() } }) {
                         Text(if (isArabic) "إنهاء" else "End", color = Color(0xFFFCA5A5))
                     }
                 }
@@ -438,54 +548,87 @@ fun HiddenChatScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(palette.surface.copy(alpha = 0.9f))
-                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                            .padding(horizontal = 12.dp, vertical = 2.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(palette.surface.copy(alpha = 0.88f))
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                            Icon(Icons.Default.PushPin, contentDescription = null, tint = palette.accent, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(8.dp))
+                            Icon(Icons.Default.PushPin, null, tint = palette.accent, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(6.dp))
                             Text(pin.text, color = Color.White, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
-                        IconButton(onClick = { scope.launch { FirebaseRestClient.setPinned(null) } }, modifier = Modifier.size(24.dp)) {
-                            Icon(Icons.Default.Close, contentDescription = null, tint = Color.Gray, modifier = Modifier.size(16.dp))
+                        IconButton(onClick = { scope.launch { FirebaseRestClient.setPinned(null, roomId); syncNow() } }, modifier = Modifier.size(22.dp)) {
+                            Icon(Icons.Default.Close, null, tint = Color.Gray, modifier = Modifier.size(15.dp))
                         }
                     }
                 }
             }
 
-            LazyColumn(
-                state = listState,
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .padding(horizontal = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                contentPadding = PaddingValues(vertical = 10.dp)
-            ) {
-                items(displayedMessages, key = { it.fbKey }) { msg ->
-                    val isMine = msg.from == myUid
-                    val isRead = isMine && otherReadTs >= msg.time
-                    MessageBubble(
-                        msg = msg,
-                        isMine = isMine,
-                        isRead = isRead,
-                        senderLabel = if (isMine) "" else (users[msg.from]?.name ?: msg.senderName),
-                        palette = palette,
-                        isPlaying = playingKey == msg.fbKey,
-                        playbackSpeed = playbackSpeed,
-                        onToggleSpeed = {
-                            playbackSpeed = when (playbackSpeed) {
-                                1.0f -> 1.5f
-                                1.5f -> 2.0f
-                                else -> 1.0f
-                            }
-                        },
-                        onPlayAudio = { playAudio(msg) },
-                        onOpenImage = { viewingImageB64 = msg.mediaData },
-                        onClick = { selectedMsg = msg }
-                    )
+            // Messages List OR Soft Empty State
+            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                if (displayedMessages.isEmpty()) {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Column(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(24.dp))
+                                .background(palette.surface.copy(alpha = 0.78f))
+                                .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(24.dp))
+                                .padding(horizontal = 28.dp, vertical = 22.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            AppleEmoji("✨", size = 34.dp)
+                            Text(
+                                if (isArabic) "ما من رسائل هنا بعد..." else "No messages here yet...",
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 15.sp
+                            )
+                            Text(
+                                if (isArabic) "أرسل رسالة أو صورة لبدء المحادثة المشفّرة" else "Send a message or photo to start chatting",
+                                color = Color(0xFF94A3B8),
+                                fontSize = 12.sp,
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                    }
+                } else {
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier.fillMaxSize().padding(horizontal = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        contentPadding = PaddingValues(vertical = 8.dp)
+                    ) {
+                        items(displayedMessages, key = { it.fbKey }) { msg ->
+                            val isMine = msg.from == myUid
+                            val isRead = isMine && otherReadTs >= msg.time
+                            val peer = users[msg.from]
+                            MessageBubble(
+                                msg = msg,
+                                isMine = isMine,
+                                isRead = isRead,
+                                senderLabel = if (isMine) "" else (peer?.name ?: msg.senderName),
+                                senderAvatar = if (isMine) null else peer?.avatar,
+                                palette = palette,
+                                isPlaying = playingKey == msg.fbKey,
+                                playbackSpeed = playbackSpeed,
+                                onToggleSpeed = {
+                                    playbackSpeed = when (playbackSpeed) {
+                                        1.0f -> 1.5f
+                                        1.5f -> 2.0f
+                                        else -> 1.0f
+                                    }
+                                },
+                                onPlayAudio = { playAudio(msg) },
+                                onOpenImage = { viewingImageB64 = msg.mediaData },
+                                onAvatarClick = { if (peer != null) viewingProfile = peer },
+                                onClick = { selectedMsg = msg }
+                            )
+                        }
+                    }
                 }
             }
 
@@ -494,13 +637,15 @@ fun HiddenChatScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(palette.surface)
-                        .padding(horizontal = 14.dp, vertical = 6.dp),
+                        .padding(horizontal = 12.dp, vertical = 2.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(palette.surface.copy(alpha = 0.92f))
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = if (editingMsg != null) (if (isArabic) "تعديل: ${editingMsg?.text}" else "Editing: ${editingMsg?.text}")
+                        text = if (editingMsg != null) (if (isArabic) "تعديل: ${editingMsg?.text}" else "Edit: ${editingMsg?.text}")
                         else (if (isArabic) "رد على: ${replyTo?.text}" else "Reply: ${replyTo?.text}"),
                         color = palette.accent,
                         fontSize = 12.sp,
@@ -508,84 +653,135 @@ fun HiddenChatScreen(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
                     )
-                    IconButton(onClick = { replyTo = null; editingMsg = null }, modifier = Modifier.size(24.dp)) {
-                        Icon(Icons.Default.Close, contentDescription = null, tint = Color.Gray, modifier = Modifier.size(16.dp))
+                    IconButton(onClick = { replyTo = null; editingMsg = null }, modifier = Modifier.size(22.dp)) {
+                        Icon(Icons.Default.Close, null, tint = Color.Gray, modifier = Modifier.size(15.dp))
                     }
                 }
             }
 
-            // Composer
+            // iOS Apple Emoji Picker Drawer
+            if (showEmojiDrawer) {
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(6),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(170.dp)
+                        .background(palette.surface.copy(alpha = 0.96f))
+                        .padding(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(AppleEmojiMap.pickerEmojis) { em ->
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { input += em }
+                                .padding(6.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            AppleEmoji(em, size = 28.dp)
+                        }
+                    }
+                }
+            }
+
+            // === BOTTOM COMPOSER PILL (Telegram Style) ===
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(palette.surface)
-                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                IconButton(onClick = { imagePicker.launch("image/*") }) {
-                    Icon(Icons.Default.Image, contentDescription = null, tint = palette.accent)
-                }
-                OutlinedTextField(
-                    value = input,
-                    onValueChange = {
-                        input = it
-                        scope.launch { FirebaseRestClient.setTyping(myUid, it.isNotBlank()) }
-                    },
-                    placeholder = { Text(if (isArabic) "اكتب رسالة..." else "Type a message...", fontSize = 14.sp) },
-                    modifier = Modifier.weight(1f),
-                    maxLines = 3,
-                    shape = RoundedCornerShape(22.dp)
-                )
-                if (input.isBlank()) {
-                    IconButton(
-                        onClick = { toggleRecording() },
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(if (isRecording) Color(0xFFF43F5E) else palette.accent.copy(alpha = 0.2f))
-                    ) {
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(26.dp))
+                        .background(palette.surface.copy(alpha = 0.94f))
+                        .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(26.dp))
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(onClick = { showEmojiDrawer = !showEmojiDrawer }, modifier = Modifier.size(38.dp)) {
                         Icon(
-                            if (isRecording) Icons.Default.Stop else Icons.Default.Mic,
+                            if (showEmojiDrawer) Icons.Default.Keyboard else Icons.Default.Mood,
                             contentDescription = null,
-                            tint = if (isRecording) Color.White else palette.accent
+                            tint = if (showEmojiDrawer) palette.accent else Color(0xFF94A3B8)
                         )
                     }
-                } else {
-                    IconButton(
-                        onClick = { sendText() },
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(palette.accent)
-                    ) {
-                        Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, tint = palette.bg)
+                    TextField(
+                        value = input,
+                        onValueChange = {
+                            input = it
+                            scope.launch { FirebaseRestClient.setTyping(myUid, it.isNotBlank(), roomId) }
+                        },
+                        placeholder = { Text(if (isArabic) "الرسالة" else "Message", color = Color(0xFF94A3B8), fontSize = 14.sp) },
+                        colors = TextFieldDefaults.colors(
+                            focusedContainerColor = Color.Transparent,
+                            unfocusedContainerColor = Color.Transparent,
+                            focusedIndicatorColor = Color.Transparent,
+                            unfocusedIndicatorColor = Color.Transparent,
+                            focusedTextColor = Color.White,
+                            unfocusedTextColor = Color.White
+                        ),
+                        maxLines = 3,
+                        modifier = Modifier.weight(1f)
+                    )
+                    IconButton(onClick = { imagePicker.launch("image/*") }, modifier = Modifier.size(38.dp)) {
+                        Icon(Icons.Default.AttachFile, contentDescription = null, tint = Color(0xFF94A3B8))
                     }
+                }
+
+                // Circular blue Mic / Send toggle button
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .background(if (isRecording) Color(0xFFF43F5E) else palette.accent)
+                        .clickable {
+                            if (input.isBlank()) toggleRecording() else sendText()
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        if (input.isBlank()) (if (isRecording) Icons.Default.Stop else Icons.Default.Mic)
+                        else Icons.AutoMirrored.Filled.Send,
+                        contentDescription = null,
+                        tint = if (isRecording) Color.White else palette.bg,
+                        modifier = Modifier.size(22.dp)
+                    )
                 }
             }
         }
     }
 
-    // Message Action Dialog (Reply, Edit, Pin, Delete, Reactions)
+    // Message Action Dialog (iOS Reactions + Reply/Edit/Pin/Delete)
     selectedMsg?.let { msg ->
-        val reactions = listOf("❤️", "😂", "👍", "🔥", "😮", "😢")
         AlertDialog(
             onDismissRequest = { selectedMsg = null },
             containerColor = palette.surface,
             title = {
                 Row(horizontalArrangement = Arrangement.SpaceEvenly, modifier = Modifier.fillMaxWidth()) {
-                    reactions.forEach { emoji ->
-                        Text(
-                            text = emoji,
-                            fontSize = 24.sp,
-                            modifier = Modifier.clickable {
-                                scope.launch { FirebaseRestClient.setReaction(msg.fbKey, myUid, emoji) }
-                                selectedMsg = null
-                            }
-                        )
+                    AppleEmojiMap.quickReactions.forEach { emoji ->
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .clickable {
+                                    scope.launch {
+                                        FirebaseRestClient.setReaction(msg.fbKey, myUid, emoji, roomId)
+                                        syncNow()
+                                    }
+                                    selectedMsg = null
+                                }
+                                .padding(4.dp)
+                        ) {
+                            AppleEmoji(emoji, size = 28.dp)
+                        }
                     }
                 }
             },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column {
                     TextButton(onClick = { replyTo = msg; selectedMsg = null }) {
                         Text(if (isArabic) "رد" else "Reply", color = Color.White)
                     }
@@ -595,16 +791,14 @@ fun HiddenChatScreen(
                         }
                     }
                     TextButton(onClick = {
-                        scope.launch {
-                            FirebaseRestClient.setPinned(PinnedMessage(msg.fbKey, msg.text, msg.from))
-                        }
+                        scope.launch { FirebaseRestClient.setPinned(PinnedMessage(msg.fbKey, msg.text, msg.from), roomId); syncNow() }
                         selectedMsg = null
                     }) {
                         Text(if (isArabic) "تثبيت الرسالة" else "Pin Message", color = palette.accent)
                     }
                     if (msg.from == myUid) {
                         TextButton(onClick = {
-                            scope.launch { FirebaseRestClient.deleteMessage(msg.fbKey) }
+                            scope.launch { FirebaseRestClient.deleteMessage(msg.fbKey, roomId); syncNow() }
                             selectedMsg = null
                         }) {
                             Text(if (isArabic) "حذف" else "Delete", color = Color(0xFFF43F5E))
@@ -620,17 +814,140 @@ fun HiddenChatScreen(
         )
     }
 
-    // Full-screen Image Viewer
-    viewingImageB64?.let { data ->
-        val bmp = remember(data) {
-            try {
-                val raw = data.substringAfter("base64,", data)
-                val bytes = Base64.decode(raw, Base64.DEFAULT)
-                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-            } catch (_: Exception) {
-                null
+    // My Profile Dialog (Avatar + Name + Bio)
+    if (showMyProfileDialog) {
+        var nameInput by remember { mutableStateOf(prefs.username) }
+        var bioInput by remember { mutableStateOf(prefs.bio) }
+        var avatarData by remember { mutableStateOf(prefs.avatar) }
+
+        val avatarPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
+            if (uri != null) {
+                scope.launch {
+                    val b64 = compressUriToBase64(context, uri, 320, 72)
+                    if (b64 != null) avatarData = b64
+                }
             }
         }
+
+        AlertDialog(
+            onDismissRequest = { showMyProfileDialog = false },
+            containerColor = palette.surface,
+            title = { Text(if (isArabic) "ملفي الشخصي" else "My Profile", color = Color.White, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Box(modifier = Modifier.clickable { avatarPicker.launch("image/*") }) {
+                        AvatarCircle(base64 = avatarData, name = nameInput, size = 76.dp, accent = palette.accent)
+                    }
+                    Text(if (isArabic) "اضغط لتغيير الصورة" else "Tap to change avatar", color = palette.accent, fontSize = 11.sp)
+                    OutlinedTextField(
+                        value = nameInput,
+                        onValueChange = { if (it.length <= 40) nameInput = it },
+                        label = { Text(if (isArabic) "الاسم" else "Name") },
+                        singleLine = true
+                    )
+                    OutlinedTextField(
+                        value = bioInput,
+                        onValueChange = { if (it.length <= 120) bioInput = it },
+                        label = { Text(if (isArabic) "النبذة" else "Bio") },
+                        maxLines = 2
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    prefs.username = nameInput.ifBlank { "XO Player" }
+                    prefs.bio = bioInput
+                    prefs.avatar = avatarData
+                    scope.launch {
+                        FirebaseRestClient.upsertUser(myUid, prefs.username, prefs.bio, prefs.avatar, roomId, roomPin)
+                        syncNow()
+                    }
+                    showMyProfileDialog = false
+                }) {
+                    Text(if (isArabic) "حفظ" else "Save", color = palette.accent, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showMyProfileDialog = false }) {
+                    Text(if (isArabic) "إلغاء" else "Cancel", color = Color.Gray)
+                }
+            }
+        )
+    }
+
+    // Room Members Dialog
+    if (showMembersDialog) {
+        AlertDialog(
+            onDismissRequest = { showMembersDialog = false },
+            containerColor = palette.surface,
+            title = { Text(if (isArabic) "أعضاء الغرفة" else "Room Members", color = Color.White, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    users.values.forEach { u ->
+                        val isOnline = (System.currentTimeMillis() - (presence[u.uid] ?: 0L)) < 30_000L
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { showMembersDialog = false; viewingProfile = u }
+                                .padding(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            AvatarCircle(u.avatar, u.name, 38.dp, palette.accent)
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(u.name, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                if (u.bio.isNotBlank()) Text(u.bio, color = Color(0xFF94A3B8), fontSize = 11.sp, maxLines = 1)
+                            }
+                            if (isOnline) Box(modifier = Modifier.size(10.dp).clip(CircleShape).background(Color(0xFF34D399)))
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showMembersDialog = false }) {
+                    Text(if (isArabic) "إغلاق" else "Close", color = palette.accent)
+                }
+            }
+        )
+    }
+
+    // Peer Profile Card Dialog
+    viewingProfile?.let { u ->
+        val isOnline = (System.currentTimeMillis() - (presence[u.uid] ?: 0L)) < 30_000L
+        AlertDialog(
+            onDismissRequest = { viewingProfile = null },
+            containerColor = palette.surface,
+            title = {},
+            text = {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    AvatarCircle(u.avatar, u.name, 88.dp, palette.accent)
+                    Text(u.name, color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        if (isOnline) (if (isArabic) "متصل الآن" else "Online now") else (if (isArabic) "آخر ظهور كان قريباً" else "Last seen recently"),
+                        color = if (isOnline) Color(0xFF34D399) else Color(0xFF94A3B8),
+                        fontSize = 12.sp
+                    )
+                    if (u.bio.isNotBlank()) {
+                        Text(u.bio, color = Color.White.copy(alpha = 0.85f), fontSize = 13.sp, textAlign = TextAlign.Center)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { viewingProfile = null }) {
+                    Text(if (isArabic) "إغلاق" else "Close", color = palette.accent)
+                }
+            }
+        )
+    }
+
+    // Full-screen Image Viewer
+    viewingImageB64?.let { data ->
+        val bmp = remember(data) { decodeBase64Bitmap(data) }
         Dialog(onDismissRequest = { viewingImageB64 = null }) {
             Box(
                 modifier = Modifier
@@ -651,7 +968,7 @@ fun HiddenChatScreen(
         }
     }
 
-    // Theme Picker Dialog
+    // Theme Picker
     if (showThemeDialog) {
         AlertDialog(
             onDismissRequest = { showThemeDialog = false },
@@ -665,11 +982,7 @@ fun HiddenChatScreen(
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(t.bg)
-                                .clickable {
-                                    themeId = t.id
-                                    prefs.chatThemeId = t.id
-                                    showThemeDialog = false
-                                }
+                                .clickable { themeId = t.id; prefs.chatThemeId = t.id; showThemeDialog = false }
                                 .padding(12.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -684,7 +997,7 @@ fun HiddenChatScreen(
         )
     }
 
-    // Disappearing Messages Timer Dialog
+    // Disappearing Messages Timer
     if (showTimerDialog) {
         val opts = listOf(0L to "Off", 30L to "30s", 300L to "5m", 3600L to "1h", 86400L to "24h")
         AlertDialog(
@@ -697,16 +1010,12 @@ fun HiddenChatScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable {
-                                    disappearSec = sec
-                                    prefs.disappearSeconds = sec
-                                    showTimerDialog = false
-                                }
+                                .clickable { disappearSec = sec; prefs.disappearSeconds = sec; showTimerDialog = false }
                                 .padding(vertical = 10.dp),
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Text(label, color = Color.White)
-                            if (disappearSec == sec) Icon(Icons.Default.Check, contentDescription = null, tint = palette.accent)
+                            if (disappearSec == sec) Icon(Icons.Default.Check, null, tint = palette.accent)
                         }
                     }
                 }
@@ -717,121 +1026,215 @@ fun HiddenChatScreen(
 }
 
 @Composable
+private fun TelegramDoodleBackground(color: Color) {
+    Canvas(modifier = Modifier.fillMaxSize()) {
+        val step = 110f
+        var y = 30f
+        var row = 0
+        while (y < size.height) {
+            var x = if (row % 2 == 0) 20f else 75f
+            while (x < size.width) {
+                when (((x / step).toInt() + row) % 3) {
+                    0 -> drawCircle(color, radius = 12f, center = Offset(x, y))
+                    1 -> drawLine(color, Offset(x - 10f, y - 10f), Offset(x + 10f, y + 10f), strokeWidth = 3f)
+                    else -> {
+                        drawLine(color, Offset(x - 9f, y), Offset(x + 9f, y), strokeWidth = 3f)
+                        drawLine(color, Offset(x, y - 9f), Offset(x, y + 9f), strokeWidth = 3f)
+                    }
+                }
+                x += step
+            }
+            y += step
+            row++
+        }
+    }
+}
+
+@Composable
+private fun AvatarCircle(base64: String?, name: String, size: Dp, accent: Color) {
+    val bmp = remember(base64) { if (!base64.isNullOrBlank()) decodeBase64Bitmap(base64) else null }
+    if (bmp != null) {
+        Image(
+            bitmap = bmp.asImageBitmap(),
+            contentDescription = name,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier
+                .size(size)
+                .clip(CircleShape)
+                .border(1.dp, accent.copy(alpha = 0.5f), CircleShape)
+        )
+    } else {
+        Box(
+            modifier = Modifier
+                .size(size)
+                .clip(CircleShape)
+                .background(Brush.linearGradient(listOf(accent.copy(0.35f), Color(0xFF4F46E5).copy(0.35f)))),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = name.trim().take(1).uppercase().ifEmpty { "X" },
+                color = Color.White,
+                fontWeight = FontWeight.Bold,
+                fontSize = (size.value * 0.42f).sp
+            )
+        }
+    }
+}
+
+@Composable
 private fun MessageBubble(
     msg: ChatMessage,
     isMine: Boolean,
     isRead: Boolean,
     senderLabel: String,
+    senderAvatar: String?,
     palette: ChatThemePalette,
     isPlaying: Boolean,
     playbackSpeed: Float,
     onToggleSpeed: () -> Unit,
     onPlayAudio: () -> Unit,
     onOpenImage: () -> Unit,
+    onAvatarClick: () -> Unit,
     onClick: () -> Unit
 ) {
-    val timeStr = remember(msg.time) {
-        SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(msg.time))
-    }
-    Column(
+    val timeStr = remember(msg.time) { SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(msg.time)) }
+    Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalAlignment = if (isMine) Alignment.End else Alignment.Start
+        horizontalArrangement = if (isMine) Arrangement.End else Arrangement.Start,
+        verticalAlignment = Alignment.Bottom
     ) {
-        Box(
-            modifier = Modifier
-                .widthIn(max = 290.dp)
-                .clip(RoundedCornerShape(16.dp))
-                .background(if (isMine) palette.myBubble else palette.otherBubble)
-                .clickable { onClick() }
-                .padding(horizontal = 12.dp, vertical = 8.dp)
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                if (senderLabel.isNotEmpty()) {
-                    Text(senderLabel, color = palette.accent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                }
-                if (!msg.replyToText.isNullOrEmpty()) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(Color.Black.copy(alpha = 0.25f))
-                            .padding(horizontal = 8.dp, vertical = 4.dp)
-                    ) {
-                        Text(msg.replyToText, color = Color.White.copy(alpha = 0.8f), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (!isMine) {
+            Box(modifier = Modifier.padding(end = 6.dp).clickable(onClick = onAvatarClick)) {
+                AvatarCircle(senderAvatar, senderLabel, 28.dp, palette.accent)
+            }
+        }
+        Column(horizontalAlignment = if (isMine) Alignment.End else Alignment.Start) {
+            val bubbleBg = if (isMine) {
+                Brush.horizontalGradient(listOf(palette.myBubble, palette.myBubbleEnd))
+            } else {
+                Brush.horizontalGradient(listOf(palette.otherBubble, palette.otherBubble))
+            }
+            Box(
+                modifier = Modifier
+                    .widthIn(max = 280.dp)
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(bubbleBg)
+                    .clickable(onClick = onClick)
+                    .padding(horizontal = 12.dp, vertical = 8.dp)
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (senderLabel.isNotEmpty()) {
+                        Text(senderLabel, color = palette.accent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                     }
-                }
-                when (msg.type) {
-                    "image" -> {
-                        val bmp = remember(msg.mediaData) {
-                            try {
-                                val raw = (msg.mediaData ?: "").substringAfter("base64,", "")
-                                val bytes = Base64.decode(raw, Base64.DEFAULT)
-                                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                            } catch (_: Exception) {
-                                null
-                            }
-                        }
-                        if (bmp != null) {
-                            Image(
-                                bitmap = bmp.asImageBitmap(),
-                                contentDescription = null,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(170.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .clickable { onOpenImage() }
-                            )
-                        } else {
-                            Text(msg.text, color = Color.White, fontSize = 14.sp)
+                    if (!msg.replyToText.isNullOrEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(Color.Black.copy(alpha = 0.25f))
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                        ) {
+                            Text(msg.replyToText, color = Color.White.copy(alpha = 0.85f), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
-                    "audio" -> {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            IconButton(onClick = onPlayAudio, modifier = Modifier.size(34.dp)) {
-                                Icon(
-                                    if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                    when (msg.type) {
+                        "image" -> {
+                            val bmp = remember(msg.mediaData) { decodeBase64Bitmap(msg.mediaData) }
+                            if (bmp != null) {
+                                Image(
+                                    bitmap = bmp.asImageBitmap(),
                                     contentDescription = null,
-                                    tint = Color.White
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(175.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable(onClick = onOpenImage)
                                 )
-                            }
-                            Text(
-                                "${(msg.audioDurationMs / 1000).coerceAtLeast(1)}s",
-                                color = Color.White,
-                                fontSize = 13.sp
-                            )
-                            TextButton(onClick = onToggleSpeed, contentPadding = PaddingValues(horizontal = 6.dp)) {
-                                Text("${playbackSpeed}x", color = palette.accent, fontSize = 12.sp)
+                            } else {
+                                Text(msg.text, color = Color.White, fontSize = 14.sp)
                             }
                         }
+                        "audio" -> {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                IconButton(onClick = onPlayAudio, modifier = Modifier.size(34.dp)) {
+                                    Icon(
+                                        if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                        contentDescription = null,
+                                        tint = Color.White
+                                    )
+                                }
+                                Text("${(msg.audioDurationMs / 1000).coerceAtLeast(1)}s", color = Color.White, fontSize = 13.sp)
+                                TextButton(onClick = onToggleSpeed, contentPadding = PaddingValues(horizontal = 6.dp)) {
+                                    Text("${playbackSpeed}x", color = palette.accent, fontSize = 12.sp)
+                                }
+                            }
+                        }
+                        else -> Text(msg.text, color = Color.White, fontSize = 14.sp)
                     }
-                    else -> Text(msg.text, color = Color.White, fontSize = 14.sp)
-                }
 
+                    Row(
+                        modifier = Modifier.align(Alignment.End),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        if (msg.edited) Text("edited", color = Color.White.copy(alpha = 0.6f), fontSize = 10.sp)
+                        Text(timeStr, color = Color.White.copy(alpha = 0.7f), fontSize = 10.sp)
+                        if (isMine) {
+                            Icon(
+                                if (isRead) Icons.Default.DoneAll else Icons.Default.Done,
+                                contentDescription = null,
+                                tint = if (isRead) Color(0xFF38BDF8) else Color.White.copy(alpha = 0.7f),
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
+                    }
+                }
+            }
+            if (msg.reactions.isNotEmpty()) {
                 Row(
-                    modifier = Modifier.align(Alignment.End),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
-                    if (msg.edited) Text("edited", color = Color.White.copy(alpha = 0.6f), fontSize = 10.sp)
-                    Text(timeStr, color = Color.White.copy(alpha = 0.7f), fontSize = 10.sp)
-                    if (isMine) {
-                        Icon(
-                            if (isRead) Icons.Default.DoneAll else Icons.Default.Done,
-                            contentDescription = null,
-                            tint = if (isRead) Color(0xFF38BDF8) else Color.White.copy(alpha = 0.7f),
-                            modifier = Modifier.size(14.dp)
-                        )
+                    msg.reactions.values.distinct().forEach { e ->
+                        AppleEmoji(e, size = 16.dp)
                     }
                 }
             }
         }
-        if (msg.reactions.isNotEmpty()) {
-            Row(modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)) {
-                msg.reactions.values.distinct().forEach { e ->
-                    Text(e, fontSize = 13.sp)
-                }
-            }
-        }
+    }
+}
+
+private fun decodeBase64Bitmap(data: String?): Bitmap? {
+    if (data.isNullOrBlank()) return null
+    return try {
+        val raw = data.substringAfter("base64,", data)
+        val bytes = Base64.decode(raw, Base64.DEFAULT)
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+    } catch (_: Exception) {
+        null
+    }
+}
+
+private suspend fun compressUriToBase64(
+    context: android.content.Context,
+    uri: Uri,
+    maxDim: Int,
+    quality: Int
+): String? = withContext(Dispatchers.IO) {
+    try {
+        val stream = context.contentResolver.openInputStream(uri) ?: return@withContext null
+        val bmp = BitmapFactory.decodeStream(stream)
+        stream.close()
+        if (bmp == null) return@withContext null
+        val scale = minOf(maxDim.toFloat() / bmp.width, maxDim.toFloat() / bmp.height, 1f)
+        val scaled = if (scale < 1f) {
+            Bitmap.createScaledBitmap(bmp, (bmp.width * scale).toInt(), (bmp.height * scale).toInt(), true)
+        } else bmp
+        val out = ByteArrayOutputStream()
+        scaled.compress(Bitmap.CompressFormat.JPEG, quality, out)
+        "data:image/jpeg;base64," + Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+    } catch (_: Exception) {
+        null
     }
 }

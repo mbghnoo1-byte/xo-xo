@@ -22,6 +22,7 @@ data class ChatUser(
     val uid: String,
     val name: String,
     val bio: String = "",
+    val avatar: String? = null,
     val lastSeen: Long = 0L
 )
 
@@ -48,28 +49,29 @@ enum class ChatThemePalette(
     val bg: Color,
     val surface: Color,
     val myBubble: Color,
+    val myBubbleEnd: Color,
     val otherBubble: Color,
     val accent: Color
 ) {
+    TELEGRAM(
+        "telegram", "تلكرام داكن", "Telegram Dark",
+        Color(0xFF0B141A), Color(0xFF17212B), Color(0xFF2B5278), Color(0xFF1D4E89), Color(0xFF182533), Color(0xFF38BDF8)
+    ),
     MIDNIGHT(
         "midnight", "منتصف الليل", "Midnight",
-        Color(0xFF060913), Color(0xFF0F172A), Color(0xFF2563EB), Color(0xFF1E293B), Color(0xFF38BDF8)
+        Color(0xFF060913), Color(0xFF0F172A), Color(0xFF2563EB), Color(0xFF4F46E5), Color(0xFF1E293B), Color(0xFF38BDF8)
     ),
     EMERALD(
         "emerald", "زمردي", "Emerald",
-        Color(0xFF04110D), Color(0xFF0B221B), Color(0xFF059669), Color(0xFF133329), Color(0xFF34D399)
+        Color(0xFF04110D), Color(0xFF0B221B), Color(0xFF059669), Color(0xFF0D9488), Color(0xFF133329), Color(0xFF34D399)
     ),
     VIOLET(
         "violet", "بنفسجي", "Violet",
-        Color(0xFF0B0716), Color(0xFF17102B), Color(0xFF7C3AED), Color(0xFF23183F), Color(0xFFA78BFA)
-    ),
-    ROSE(
-        "rose", "وردي داكن", "Dark Rose",
-        Color(0xFF14070D), Color(0xFF240F1A), Color(0xFFE11D48), Color(0xFF331525), Color(0xFFFB7185)
+        Color(0xFF0B0716), Color(0xFF17102B), Color(0xFF7C3AED), Color(0xFFC026D3), Color(0xFF23183F), Color(0xFFA78BFA)
     );
 
     companion object {
         fun fromId(id: String): ChatThemePalette =
-            entries.firstOrNull { it.id == id } ?: MIDNIGHT
+            entries.firstOrNull { it.id == id } ?: TELEGRAM
     }
 }
