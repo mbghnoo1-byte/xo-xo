@@ -1,0 +1,17 @@
+{
+  "name": "xo-app",
+  "version": "1.0.0",
+  "description": "XO Android App (Capacitor)",
+  "private": true,
+  "scripts": {
+    "cap:sync": "npx cap sync android",
+    "cap:add": "npx cap add android"
+  },
+  "dependencies": {
+    "@capacitor/android": "^6.2.0",
+    "@capacitor/core": "^6.2.0"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^6.2.0"
+  }
+}
