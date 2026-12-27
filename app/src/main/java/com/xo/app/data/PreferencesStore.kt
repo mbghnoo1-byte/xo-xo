@@ -1,0 +1,135 @@
+package com.xo.app.data
+
+import android.content.Context
+import com.xo.app.crypto.BondCrypto
+import java.util.UUID
+
+class PreferencesStore(context: Context) {
+    private val prefs = context.getSharedPreferences("xo_native_prefs", Context.MODE_PRIVATE)
+
+    companion object {
+        // Default PIN "1201" -> "27,24,26,27"
+        const val DEFAULT_PIN_SIG = "27,24,26,27"
+        private const val MAX_ATTEMPTS = 5
+        private const val LOCK_DURATION_MS = 60_000L
+    }
+
+    var language: String
+        get() = prefs.getString("lang", "ar") ?: "ar"
+        set(value) = prefs.edit().putString("lang", value).apply()
+
+    val isArabic: Boolean get() = language == "ar"
+
+    var uid: String
+        get() {
+            var existing = prefs.getString("uid", null)
+            if (existing.isNullOrBlank()) {
+                existing = "u_" + UUID.randomUUID().toString().replace("-", "").take(12)
+                prefs.edit().putString("uid", existing).apply()
+            }
+            return existing
+        }
+        set(value) = prefs.edit().putString("uid", value).apply()
+
+    var username: String
+        get() = prefs.getString("username", if (isArabic) "لاعب" else "Player") ?: "Player"
+        set(value) = prefs.edit().putString("username", value.trim().take(40)).apply()
+
+    var bio: String
+        get() = prefs.getString("bio", "") ?: ""
+        set(value) = prefs.edit().putString("bio", value.trim().take(120)).apply()
+
+    var pinSig: String
+        get() = prefs.getString("pin_sig", DEFAULT_PIN_SIG) ?: DEFAULT_PIN_SIG
+        set(value) = prefs.edit().putString("pin_sig", value).apply()
+
+    var chatThemeId: String
+        get() = prefs.getString("chat_theme", ChatThemePalette.MIDNIGHT.id) ?: ChatThemePalette.MIDNIGHT.id
+        set(value) = prefs.edit().putString("chat_theme", value).apply()
+
+    var alertsEnabled: Boolean
+        get() = prefs.getBoolean("alerts_enabled", true)
+        set(value) = prefs.edit().putBoolean("alerts_enabled", value).apply()
+
+    var fgServiceEnabled: Boolean
+        get() = prefs.getBoolean("fg_service_enabled", false)
+        set(value) = prefs.edit().putBoolean("fg_service_enabled", value).apply()
+
+    var disappearSeconds: Long
+        get() = prefs.getLong("disappear_sec", 0L)
+        set(value) = prefs.edit().putLong("disappear_sec", value).apply()
+
+    var lastNotifiedActivity: Long
+        get() = prefs.getLong("last_notified_activity", 0L)
+        set(value) = prefs.edit().putLong("last_notified_activity", value).apply()
+
+    var lastPhraseIndex: Int
+        get() = prefs.getInt("last_phrase_idx", -1)
+        set(value) = prefs.edit().putInt("last_phrase_idx", value).apply()
+
+    fun verifyPin(pin: String): Boolean {
+        val now = System.currentTimeMillis()
+        if (getPinLockRemainingMs() > 0L) return false
+        val ok = BondCrypto.pinSignature(pin) == pinSig
+        if (ok) {
+            prefs.edit().putInt("pin_fails", 0).putLong("pin_lock_until", 0L).apply()
+        } else {
+            val fails = prefs.getInt("pin_fails", 0) + 1
+            val lockUntil = if (fails >= MAX_ATTEMPTS) now + LOCK_DURATION_MS else 0L
+            prefs.edit()
+                .putInt("pin_fails", if (fails >= MAX_ATTEMPTS) 0 else fails)
+                .putLong("pin_lock_until", lockUntil)
+                .apply()
+        }
+        return ok
+    }
+
+    fun getPinLockRemainingMs(): Long {
+        val lockUntil = prefs.getLong("pin_lock_until", 0L)
+        val rem = lockUntil - System.currentTimeMillis()
+        return if (rem > 0L) rem else 0L
+    }
+
+    fun getGameStats(): GameStats = GameStats(
+        xoWins = prefs.getInt("xo_wins", 0),
+        xoLosses = prefs.getInt("xo_losses", 0),
+        xoDraws = prefs.getInt("xo_draws", 0),
+        rpsWins = prefs.getInt("rps_wins", 0),
+        rpsLosses = prefs.getInt("rps_losses", 0),
+        rpsDraws = prefs.getInt("rps_draws", 0),
+        memoryBestMoves = prefs.getInt("mem_best", 0)
+    )
+
+    fun recordXoResult(result: String) {
+        val key = when (result) {
+            "win" -> "xo_wins"
+            "loss" -> "xo_losses"
+            else -> "xo_draws"
+        }
+        prefs.edit().putInt(key, prefs.getInt(key, 0) + 1).apply()
+    }
+
+    fun recordRpsResult(result: String) {
+        val key = when (result) {
+            "win" -> "rps_wins"
+            "loss" -> "rps_losses"
+            else -> "rps_draws"
+        }
+        prefs.edit().putInt(key, prefs.getInt(key, 0) + 1).apply()
+    }
+
+    fun recordMemoryMoves(moves: Int) {
+        val best = prefs.getInt("mem_best", 0)
+        if (best == 0 || moves < best) {
+            prefs.edit().putInt("mem_best", moves).apply()
+        }
+    }
+
+    fun resetGameStats() {
+        prefs.edit()
+            .remove("xo_wins").remove("xo_losses").remove("xo_draws")
+            .remove("rps_wins").remove("rps_losses").remove("rps_draws")
+            .remove("mem_best")
+            .apply()
+    }
+}
