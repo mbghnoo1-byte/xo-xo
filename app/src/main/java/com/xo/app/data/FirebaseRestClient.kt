@@ -266,7 +266,36 @@ object FirebaseRestClient {
             put("from", msg.from)
         }
         request("public_chat/last_activity.json", "PUT", activity.toString())
+        notifyWorker(msg.from, if (msg.type == "audio") "audio" else "msg")
         return res.isNotEmpty()
+    }
+
+    suspend fun saveFcmToken(uid: String, token: String) {
+        if (uid.isBlank() || token.isBlank()) return
+        request("public_chat/fcm_tokens/${encPath(uid)}.json", "PUT", JSONObject.quote(token))
+    }
+
+    suspend fun notifyWorker(fromId: String, kind: String) = withContext(Dispatchers.IO) {
+        var conn: HttpURLConnection? = null
+        try {
+            val payload = JSONObject().apply {
+                put("fromId", fromId)
+                put("kind", kind)
+            }.toString()
+            val url = URL("https://xo-notifyxo-notify.sa3d324.workers.dev")
+            conn = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 8_000
+                readTimeout = 8_000
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                OutputStreamWriter(outputStream, Charsets.UTF_8).use { it.write(payload) }
+            }
+            conn.responseCode
+        } catch (_: Exception) {
+        } finally {
+            conn?.disconnect()
+        }
     }
 
     suspend fun editMessage(msg: ChatMessage, newText: String): Boolean {
@@ -312,6 +341,7 @@ object FirebaseRestClient {
             put("time", System.currentTimeMillis())
         }
         request("public_chat/call.json", "PUT", obj.toString())
+        notifyWorker(fromUid, "call")
     }
 
     suspend fun endCallSignal() {

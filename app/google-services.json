@@ -1,0 +1,30 @@
+{
+  "project_info": {
+    "project_number": "705225312584",
+    "firebase_url": "https://shatwhme-default-rtdb.firebaseio.com",
+    "project_id": "shatwhme",
+    "storage_bucket": "shatwhme.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:705225312584:android:4c366f8ff7fea36bd50b7d",
+        "android_client_info": {
+          "package_name": "com.xo.app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCTjQB1I0Zjl9DbD-vFCs4wy8fH2YsylC4"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

@@ -12,12 +12,16 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
+import androidx.lifecycle.lifecycleScope
+import com.google.firebase.messaging.FirebaseMessaging
+import com.xo.app.data.FirebaseRestClient
 import com.xo.app.data.PreferencesStore
 import com.xo.app.notifications.NotificationHelper
 import com.xo.app.notifications.XoAlertService
 import com.xo.app.ui.chat.HiddenChatScreen
 import com.xo.app.ui.games.GamesHomeScreen
 import com.xo.app.ui.theme.XoTheme
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     private val permissionLauncher = registerForActivityResult(
@@ -36,6 +40,7 @@ class MainActivity : ComponentActivity() {
         }
 
         requestRuntimePermissions()
+        syncFcmToken(prefs)
 
         setContent {
             var lang by remember { mutableStateOf(prefs.language) }
@@ -65,6 +70,23 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
+        }
+    }
+
+    private fun syncFcmToken(prefs: PreferencesStore) {
+        try {
+            FirebaseMessaging.getInstance().token.addOnCompleteListener { task ->
+                if (task.isSuccessful) {
+                    val token = task.result
+                    if (!token.isNullOrBlank()) {
+                        val uid = prefs.uid
+                        lifecycleScope.launch {
+                            FirebaseRestClient.saveFcmToken(uid, token)
+                        }
+                    }
+                }
+            }
+        } catch (_: Exception) {
         }
     }
 
