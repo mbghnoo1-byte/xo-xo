@@ -31,7 +31,7 @@ class XoAlertService : Service() {
             pollJob = serviceScope.launch {
                 val prefs = PreferencesStore(applicationContext)
                 while (isActive && prefs.fgServiceEnabled) {
-                    val lastActivity = FirebaseRestClient.getLastActivity()
+                    val lastActivity = FirebaseRestClient.getLastActivity(prefs.currentRoomId)
                     if (lastActivity > 0L) {
                         val prev = prefs.lastNotifiedActivity
                         if (prev == 0L) {

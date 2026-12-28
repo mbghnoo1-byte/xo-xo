@@ -235,7 +235,7 @@ fun HiddenChatScreen(
                             expiresAt = if (disappearSec > 0) now + disappearSec * 1000L else 0L
                         ),
                         roomId,
-                        roomPin
+                        roomKey
                     )
                     syncNow()
                 }
@@ -272,7 +272,7 @@ fun HiddenChatScreen(
                         expiresAt = if (disappearSec > 0) now + disappearSec * 1000L else 0L
                     ),
                     roomId,
-                    roomPin
+                    roomKey
                 )
             }
             syncNow()
@@ -338,7 +338,7 @@ fun HiddenChatScreen(
                             expiresAt = if (disappearSec > 0) now + disappearSec * 1000L else 0L
                         ),
                         roomId,
-                        roomPin
+                        roomKey
                     )
                     syncNow()
                 }

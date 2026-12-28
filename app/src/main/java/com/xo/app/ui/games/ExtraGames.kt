@@ -30,14 +30,20 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.xo.app.data.PreferencesStore
-import com.xo.app.ui.theme.XoAccent
-import com.xo.app.ui.theme.XoCard
-import com.xo.app.ui.theme.XoGold
-import com.xo.app.ui.theme.XoTextDim
-import com.xo.app.ui.theme.XoTextMain
+import com.xo.app.ui.theme.XoPrimary
+import com.xo.app.ui.theme.XoSecondary
+import com.xo.app.ui.theme.XoSurface
+import com.xo.app.ui.theme.XoTextPrimary
+import com.xo.app.ui.theme.XoTextSecondary
 import kotlinx.coroutines.delay
 import kotlin.math.abs
 import kotlin.random.Random
+
+private val XoAccent = XoPrimary
+private val XoCard = XoSurface
+private val XoGold = Color(0xFFFBBF24)
+private val XoTextDim = XoTextSecondary
+private val XoTextMain = XoTextPrimary
 
 // ─────────────────────────────────────────────────────────────────────────────
 // 1) 2048 Game (inspired by gghez/game-2048)

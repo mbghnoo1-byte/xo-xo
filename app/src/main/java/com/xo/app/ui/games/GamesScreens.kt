@@ -930,7 +930,8 @@ private fun SettingsScreen(
     hazeState: HazeState,
     onLanguageChanged: (String) -> Unit,
     onResetStats: () -> Unit,
-    onUnlockSecretChat: () -> Unit
+    onUnlockSecretChat: () -> Unit,
+    onUnlockAdminPanel: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current

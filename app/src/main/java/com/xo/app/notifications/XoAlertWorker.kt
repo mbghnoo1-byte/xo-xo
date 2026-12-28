@@ -15,7 +15,7 @@ class XoAlertWorker(
         val prefs = PreferencesStore(applicationContext)
         if (!prefs.alertsEnabled) return Result.success()
 
-        val lastActivity = FirebaseRestClient.getLastActivity()
+        val lastActivity = FirebaseRestClient.getLastActivity(prefs.currentRoomId)
         if (lastActivity > 0L) {
             val prev = prefs.lastNotifiedActivity
             if (prev == 0L) {
