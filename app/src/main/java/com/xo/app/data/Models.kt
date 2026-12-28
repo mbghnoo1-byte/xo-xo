@@ -16,7 +16,10 @@ data class ChatMessage(
     val edited: Boolean = false,
     val expiresAt: Long = 0L,
     val reactions: Map<String, String> = emptyMap(),
-    val audioDurationMs: Long = 0L
+    val audioDurationMs: Long = 0L,
+    val viewOnce: Boolean = false,
+    val viewOnceSeconds: Int = 0, // 0 = until closed, 5/15/30 = timed
+    val viewOnceOpened: Boolean = false
 )
 
 data class ChatUser(
@@ -43,9 +46,14 @@ data class RoomMeta(
 data class AdminRoomSummary(
     val roomId: String,
     val messageCount: Int = 0,
+    val imageCount: Int = 0,
+    val audioCount: Int = 0,
     val memberCount: Int = 0,
     val lastActivity: Long = 0L,
+    val createdAt: Long = 0L,
     val ownerId: String = "",
+    val ownerName: String = "",
+    val activeNow: Boolean = false,
     val adminKey: JSONObject? = null
 )
 

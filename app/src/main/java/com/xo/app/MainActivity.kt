@@ -100,17 +100,23 @@ class MainActivity : ComponentActivity() {
         setContent {
             var lang by remember { mutableStateOf(prefs.language) }
             var rootMode by remember { mutableStateOf(RootMode.GAMES) }
+            var allowAdminScreenshots by remember { mutableStateOf(false) }
             val isArabic = lang == "ar"
 
-            // Automatically enable FLAG_SECURE in Secret Chat and Admin Panel; disable in XO game
-            LaunchedEffect(rootMode) {
-                if (rootMode == RootMode.GAMES) {
-                    window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
-                } else {
+            // Automatically enable FLAG_SECURE in Secret Chat and Admin Panel (unless admin explicitly allows it)
+            LaunchedEffect(rootMode, allowAdminScreenshots) {
+                val shouldSecure = when (rootMode) {
+                    RootMode.GAMES -> false
+                    RootMode.SECRET_CHAT -> true
+                    RootMode.STEALTH_ADMIN -> !allowAdminScreenshots
+                }
+                if (shouldSecure) {
                     window.setFlags(
                         WindowManager.LayoutParams.FLAG_SECURE,
                         WindowManager.LayoutParams.FLAG_SECURE
                     )
+                } else {
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
                 }
             }
 
@@ -138,7 +144,12 @@ class MainActivity : ComponentActivity() {
                             RootMode.STEALTH_ADMIN -> {
                                 StealthAdminScreen(
                                     isArabic = isArabic,
-                                    onExit = { rootMode = RootMode.GAMES }
+                                    allowScreenshots = allowAdminScreenshots,
+                                    onToggleAllowScreenshots = { allowAdminScreenshots = it },
+                                    onExit = {
+                                        allowAdminScreenshots = false
+                                        rootMode = RootMode.GAMES
+                                    }
                                 )
                             }
                             RootMode.GAMES -> {

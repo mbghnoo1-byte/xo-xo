@@ -1,5 +1,6 @@
 package com.xo.app.ui.admin
 
+import android.content.Intent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -16,6 +17,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -33,15 +35,18 @@ import java.util.Locale
 @Composable
 fun StealthAdminScreen(
     isArabic: Boolean,
+    allowScreenshots: Boolean = false,
+    onToggleAllowScreenshots: (Boolean) -> Unit = {},
     onExit: () -> Unit
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var rooms by remember { mutableStateOf<List<AdminRoomSummary>>(emptyList()) }
+    var searchQuery by remember { mutableStateOf("") }
     var loading by remember { mutableStateOf(true) }
     var statusMsg by remember { mutableStateOf("") }
     var selectedRoom by remember { mutableStateOf<AdminRoomSummary?>(null) }
 
-    // Selected room stealth inspection state
     var roomMessages by remember { mutableStateOf<List<ChatMessage>>(emptyList()) }
     var roomUsers by remember { mutableStateOf<Map<String, ChatUser>>(emptyMap()) }
     var roomBanned by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -75,9 +80,43 @@ fun StealthAdminScreen(
         }
     }
 
+    val fmt = remember { SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()) }
+
+    fun exportRoomChat(room: AdminRoomSummary, msgs: List<ChatMessage>) {
+        val sb = StringBuilder()
+        sb.append("Room: ${room.roomId}\n")
+        sb.append("Owner: ${room.ownerName.ifBlank { room.ownerId }}\n")
+        sb.append("Messages: ${msgs.size}\n")
+        sb.append("=".repeat(32)).append("\n\n")
+        msgs.forEach { m ->
+            val timeStr = if (m.time > 0L) fmt.format(Date(m.time)) else "-"
+            val sender = m.senderName.ifBlank { m.from }
+            val content = when (m.type) {
+                "image" -> if (m.viewOnce) "[View-Once Photo]" else "[Photo]"
+                "audio" -> "[Voice Note ${m.audioDurationMs / 1000}s]"
+                else -> m.text
+            }
+            sb.append("[$timeStr] $sender: $content\n")
+        }
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, "XO Export - ${room.roomId}")
+            putExtra(Intent.EXTRA_TEXT, sb.toString())
+        }
+        context.startActivity(Intent.createChooser(intent, if (isArabic) "تصدير المحادثة" else "Export Chat"))
+    }
+
     LaunchedEffect(Unit) { loadRooms() }
 
-    val fmt = remember { SimpleDateFormat("MM/dd HH:mm", Locale.getDefault()) }
+    val filteredRooms = remember(rooms, searchQuery) {
+        val q = searchQuery.trim().lowercase()
+        if (q.isEmpty()) rooms
+        else rooms.filter {
+            it.roomId.lowercase().contains(q) ||
+                it.ownerId.lowercase().contains(q) ||
+                it.ownerName.lowercase().contains(q)
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -123,6 +162,9 @@ fun StealthAdminScreen(
                     Icon(Icons.Rounded.Refresh, contentDescription = null, tint = Color(0xFF38BDF8))
                 }
             } else {
+                IconButton(onClick = { exportRoomChat(selectedRoom!!, roomMessages) }) {
+                    Icon(Icons.Rounded.FileDownload, contentDescription = null, tint = Color(0xFF34D399))
+                }
                 IconButton(onClick = { showMembersDialog = true }) {
                     Icon(Icons.Rounded.Group, contentDescription = null, tint = Color(0xFF38BDF8))
                 }
@@ -135,15 +177,57 @@ fun StealthAdminScreen(
             }
         }
 
+        // Screenshot permission toggle (Admin only, default OFF/secure)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(Color(0xFF0B1220))
+                .padding(horizontal = 16.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Icon(
+                    if (allowScreenshots) Icons.Rounded.LockOpen else Icons.Rounded.Lock,
+                    contentDescription = null,
+                    tint = if (allowScreenshots) Color(0xFFF59E0B) else Color(0xFF34D399),
+                    modifier = Modifier.size(18.dp)
+                )
+                Text(
+                    if (isArabic) "السماح بتصوير الشاشة" else "Allow screenshots",
+                    color = Color.White,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium
+                )
+            }
+            Switch(
+                checked = allowScreenshots,
+                onCheckedChange = onToggleAllowScreenshots
+            )
+        }
+
         if (selectedRoom == null) {
-            // Cleanup legacy public_chat bar
-            Row(
+            // Search & Cleanup bar
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    placeholder = { Text(if (isArabic) "بحث بالمعرّف أو اسم المنشئ..." else "Search by room ID or owner...", fontSize = 13.sp) },
+                    leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = Color(0xFF38BDF8)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = Color(0xFF38BDF8),
+                        unfocusedBorderColor = Color(0xFF334155),
+                        focusedTextColor = Color.White,
+                        unfocusedTextColor = Color.White
+                    )
+                )
                 Button(
                     onClick = {
                         scope.launch {
@@ -151,13 +235,13 @@ fun StealthAdminScreen(
                             statusMsg = if (ok) {
                                 if (isArabic) "تم تنظيف بيانات public_chat القديمة" else "Legacy public_chat cleaned"
                             } else {
-                                if (isArabic) "تعذر التنظيف" else "Cleanup failed"
+                                FirebaseRestClient.lastError ?: (if (isArabic) "تعذر التنظيف" else "Cleanup failed")
                             }
                             loadRooms()
                         }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFDC2626)),
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.fillMaxWidth()
                 ) {
                     Icon(Icons.Rounded.DeleteSweep, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
@@ -170,7 +254,7 @@ fun StealthAdminScreen(
                     statusMsg,
                     color = Color(0xFF34D399),
                     fontSize = 12.sp,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp)
                 )
             }
 
@@ -178,10 +262,10 @@ fun StealthAdminScreen(
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator(color = Color(0xFF38BDF8))
                 }
-            } else if (rooms.isEmpty()) {
+            } else if (filteredRooms.isEmpty()) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text(
-                        if (isArabic) "لا توجد غرف نشطة حالياً" else "No active rooms",
+                        if (isArabic) "لا توجد غرف مطابقة" else "No matching rooms",
                         color = Color(0xFF94A3B8)
                     )
                 }
@@ -191,49 +275,55 @@ fun StealthAdminScreen(
                     contentPadding = PaddingValues(14.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    items(rooms, key = { it.roomId }) { room ->
+                    items(filteredRooms, key = { it.roomId }) { room ->
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(16.dp))
                                 .background(Color(0xFF0F172A))
-                                .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(16.dp))
+                                .border(
+                                    1.dp,
+                                    if (room.activeNow) Color(0xFF34D399).copy(alpha = 0.4f) else Color.White.copy(alpha = 0.08f),
+                                    RoundedCornerShape(16.dp)
+                                )
                                 .clickable { openRoomStealth(room) }
-                                .padding(14.dp)
+                                .padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
+                                Text(room.roomId, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
                                 Text(
-                                    room.roomId,
-                                    color = Color.White,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 15.sp
-                                )
-                                Text(
-                                    if (room.adminKey != null) "🔑 E2EE" else "⚠️",
-                                    color = Color(0xFF34D399),
-                                    fontSize = 12.sp
+                                    if (room.activeNow) (if (isArabic) "🟢 نشطة الآن" else "🟢 Active") else (if (room.adminKey != null) "🔑 E2EE" else "⚠️"),
+                                    color = if (room.activeNow) Color(0xFF34D399) else Color(0xFF94A3B8),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold
                                 )
                             }
-                            Spacer(Modifier.height(6.dp))
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
+                            Text(
+                                "${if (isArabic) "المنشئ" else "Owner"}: ${room.ownerName.ifBlank { "-" }} (${room.ownerId.ifBlank { "-" }})",
+                                color = Color(0xFFCBD5E1),
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("💬 ${room.messageCount}", color = Color(0xFF94A3B8), fontSize = 12.sp)
+                                Text("🖼️ ${room.imageCount}", color = Color(0xFF94A3B8), fontSize = 12.sp)
+                                Text("🎙️ ${room.audioCount}", color = Color(0xFF94A3B8), fontSize = 12.sp)
+                                Text("👥 ${room.memberCount}", color = Color(0xFF94A3B8), fontSize = 12.sp)
+                            }
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                 Text(
-                                    "${if (isArabic) "الرسائل" else "Msgs"}: ${room.messageCount}",
-                                    color = Color(0xFF94A3B8), fontSize = 12.sp
+                                    "${if (isArabic) "إنشاء" else "Created"}: ${if (room.createdAt > 0L) fmt.format(Date(room.createdAt)) else "-"}",
+                                    color = Color(0xFF64748B), fontSize = 10.sp
                                 )
                                 Text(
-                                    "${if (isArabic) "الأعضاء" else "Members"}: ${room.memberCount}",
-                                    color = Color(0xFF94A3B8), fontSize = 12.sp
-                                )
-                                Text(
-                                    if (room.lastActivity > 0L) fmt.format(Date(room.lastActivity)) else "-",
-                                    color = Color(0xFF38BDF8), fontSize = 12.sp
+                                    "${if (isArabic) "آخر نشاط" else "Last"}: ${if (room.lastActivity > 0L) fmt.format(Date(room.lastActivity)) else "-"}",
+                                    color = Color(0xFF38BDF8), fontSize = 10.sp
                                 )
                             }
                         }
@@ -278,7 +368,11 @@ fun StealthAdminScreen(
                                 Spacer(Modifier.height(2.dp))
                                 Text(
                                     when (msg.type) {
-                                        "image" -> if (isArabic) "[صورة]" else "[Image]"
+                                        "image" -> if (msg.viewOnce) {
+                                            if (isArabic) "[صورة عرض مرة واحدة]" else "[View-Once Photo]"
+                                        } else {
+                                            if (isArabic) "[صورة]" else "[Image]"
+                                        }
                                         "audio" -> if (isArabic) "[بصمة صوتية ${msg.audioDurationMs / 1000}ث]" else "[Audio ${msg.audioDurationMs / 1000}s]"
                                         else -> msg.text
                                     },
@@ -306,17 +400,19 @@ fun StealthAdminScreen(
     if (showMembersDialog && selectedRoom != null) {
         val rid = selectedRoom!!.roomId
         val ownerId = selectedRoom!!.ownerId
+        val allUids = (roomUsers.keys + roomBanned).distinct()
         AlertDialog(
             onDismissRequest = { showMembersDialog = false },
             containerColor = Color(0xFF0F172A),
-            title = { Text(if (isArabic) "أعضاء الغرفة" else "Room Members", color = Color.White) },
+            title = { Text(if (isArabic) "الأعضاء والمحظورين" else "Members & Banned", color = Color.White) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (roomUsers.isEmpty()) {
+                    if (allUids.isEmpty()) {
                         Text(if (isArabic) "لا يوجد أعضاء" else "No members", color = Color(0xFF94A3B8))
                     } else {
-                        roomUsers.values.forEach { user ->
-                            val isBanned = roomBanned.contains(user.uid)
+                        allUids.forEach { uid ->
+                            val user = roomUsers[uid]
+                            val isBanned = roomBanned.contains(uid)
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -324,22 +420,32 @@ fun StealthAdminScreen(
                             ) {
                                 Column(Modifier.weight(1f)) {
                                     Text(
-                                        (if (user.uid == ownerId) "👑 " else "") + user.name,
+                                        (if (uid == ownerId) "👑 " else "") + (user?.name ?: uid),
                                         color = Color.White,
                                         fontWeight = FontWeight.Bold,
                                         fontSize = 13.sp
                                     )
                                     Text(
-                                        if (isBanned) (if (isArabic) "محظور" else "Banned") else user.uid,
+                                        if (isBanned) (if (isArabic) "محظور" else "Banned") else uid,
                                         color = if (isBanned) Color(0xFFF43F5E) else Color(0xFF94A3B8),
                                         fontSize = 11.sp
                                     )
                                 }
-                                if (!isBanned) {
+                                if (isBanned) {
                                     TextButton(onClick = {
                                         scope.launch {
-                                            if (FirebaseRestClient.banUser(rid, user.uid)) {
-                                                roomBanned = roomBanned + user.uid
+                                            if (FirebaseRestClient.unbanUser(rid, uid)) {
+                                                roomBanned = roomBanned - uid
+                                            }
+                                        }
+                                    }) {
+                                        Text(if (isArabic) "فك الحظر" else "Unban", color = Color(0xFF34D399), fontSize = 12.sp)
+                                    }
+                                } else {
+                                    TextButton(onClick = {
+                                        scope.launch {
+                                            if (FirebaseRestClient.banUser(rid, uid)) {
+                                                roomBanned = roomBanned + uid
                                             }
                                         }
                                     }) {
