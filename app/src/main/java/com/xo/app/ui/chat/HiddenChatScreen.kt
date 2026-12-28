@@ -1,6 +1,8 @@
 package com.xo.app.ui.chat
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.MediaPlayer
@@ -8,6 +10,8 @@ import android.media.MediaRecorder
 import android.net.Uri
 import android.os.Build
 import android.util.Base64
+import android.widget.Toast
+import androidx.core.content.ContextCompat
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -162,6 +166,7 @@ fun HiddenChatScreen(
         mutableStateOf(com.xo.app.crypto.BondCrypto.getKeyForPin(roomPin))
     }
     var roomOwnerId by remember(roomId) { mutableStateOf("") }
+    var roomReady by remember(roomId) { mutableStateOf(false) }
 
     suspend fun syncNow() {
         val banned = FirebaseRestClient.fetchBannedUsers(roomId)
@@ -221,7 +226,6 @@ fun HiddenChatScreen(
     }
 
     var showGallerySheet by remember { mutableStateOf(false) }
-    var roomReady by remember(roomId) { mutableStateOf(false) }
 
     val audioPermLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -1105,7 +1109,7 @@ fun HiddenChatScreen(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Box(modifier = Modifier.clickable { avatarPicker.launch("image/*") }) {
+                    Box(modifier = Modifier.clip(CircleShape).clickable { avatarPicker.launch("image/*") }) {
                         AvatarCircle(base64 = avatarData, name = nameInput, size = 80.dp, accent = palette.accent)
                     }
                     Text(if (isArabic) "اضغط لتغيير الصورة" else "Tap to change avatar", color = palette.accent, fontSize = 11.sp)
@@ -1453,6 +1457,7 @@ private fun MessageBubble(
     senderLabel: String,
     senderAvatar: String?,
     palette: ChatThemePalette,
+    isArabic: Boolean = true,
     isPlaying: Boolean,
     playbackSpeed: Float,
     onToggleSpeed: () -> Unit,
@@ -1487,7 +1492,7 @@ private fun MessageBubble(
         verticalAlignment = Alignment.Bottom
     ) {
         if (!isMine) {
-            Box(modifier = Modifier.padding(end = 6.dp).clickable(onClick = onAvatarClick)) {
+            Box(modifier = Modifier.padding(end = 6.dp).clip(CircleShape).clickable(onClick = onAvatarClick)) {
                 AvatarCircle(senderAvatar, senderLabel, 28.dp, palette.accent)
             }
         }
