@@ -70,6 +70,11 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
 
+    // GitHub UI & Motion Libraries
+    implementation("dev.chrisbanes.haze:haze:0.7.3")
+    implementation("com.exyte:animated-navigation-bar:1.0.0")
+    implementation("com.airbnb.android:lottie-compose:6.4.1")
+
     implementation("androidx.work:work-runtime-ktx:2.9.0")
     implementation("androidx.datastore:datastore-preferences:1.1.1")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")

@@ -1,0 +1,75 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="180dp"
+    android:height="180dp"
+    android:viewportWidth="180"
+    android:viewportHeight="180">
+
+    <!-- Subtle chat bubble -->
+    <path
+        android:pathData="M24,22 h24 a6,6 0 0 1 6,6 v14 a6,6 0 0 1 -6,6 h-14 l-7,6 v-6 h-3 a6,6 0 0 1 -6,-6 v-14 a6,6 0 0 1 6,-6 z"
+        android:strokeColor="#14FFFFFF"
+        android:strokeWidth="1.6"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+
+    <!-- Sparkle star -->
+    <path
+        android:pathData="M115,24 L118,32 L126,35 L118,38 L115,46 L112,38 L104,35 L112,32 Z"
+        android:strokeColor="#14FFFFFF"
+        android:strokeWidth="1.5"
+        android:strokeLineJoin="round" />
+
+    <!-- Small crescent moon -->
+    <path
+        android:pathData="M154,28 A9,9 0 1 0 164,42 A7,7 0 1 1 154,28 Z"
+        android:strokeColor="#12FFFFFF"
+        android:strokeWidth="1.5"
+        android:strokeLineJoin="round" />
+
+    <!-- XO Circle -->
+    <path
+        android:pathData="M78,66 m-9,0 a9,9 0 1,0 18,0 a9,9 0 1,0 -18,0"
+        android:strokeColor="#12FFFFFF"
+        android:strokeWidth="1.6" />
+
+    <!-- XO Cross -->
+    <path
+        android:pathData="M138,76 L152,90 M152,76 L138,90"
+        android:strokeColor="#14FFFFFF"
+        android:strokeWidth="1.8"
+        android:strokeLineCap="round" />
+
+    <!-- Heart -->
+    <path
+        android:pathData="M34,92 C34,87 27,85 24,89 C21,85 14,87 14,92 C14,99 24,105 24,105 C24,105 34,99 34,92 Z"
+        android:strokeColor="#12FFFFFF"
+        android:strokeWidth="1.5"
+        android:strokeLineJoin="round" />
+
+    <!-- Paper plane -->
+    <path
+        android:pathData="M86,118 L108,110 L98,132 L94,122 Z M94,122 L108,110"
+        android:strokeColor="#14FFFFFF"
+        android:strokeWidth="1.5"
+        android:strokeLineJoin="round"
+        android:strokeLineCap="round" />
+
+    <!-- Music note -->
+    <path
+        android:pathData="M150,148 v-18 l12,-3 v15 M146,148 a4,3 0 1,0 4,-3 M158,142 a4,3 0 1,0 4,-3"
+        android:strokeColor="#12FFFFFF"
+        android:strokeWidth="1.5"
+        android:strokeLineCap="round" />
+
+    <!-- Diamond -->
+    <path
+        android:pathData="M34,142 L44,152 L34,162 L24,152 Z"
+        android:strokeColor="#12FFFFFF"
+        android:strokeWidth="1.5"
+        android:strokeLineJoin="round" />
+
+    <!-- Tiny dots -->
+    <path
+        android:pathData="M70,22 m-2,0 a2,2 0 1,0 4,0 a2,2 0 1,0 -4,0 M122,102 m-2,0 a2,2 0 1,0 4,0 a2,2 0 1,0 -4,0 M66,154 m-2,0 a2,2 0 1,0 4,0 a2,2 0 1,0 -4,0"
+        android:fillColor="#14FFFFFF" />
+</vector>

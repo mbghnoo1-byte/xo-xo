@@ -5,13 +5,21 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.togetherWith
 import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.core.content.ContextCompat
-import androidx.core.view.WindowCompat
 import androidx.lifecycle.lifecycleScope
 import com.google.firebase.messaging.FirebaseMessaging
 import com.xo.app.data.FirebaseRestClient
@@ -30,7 +38,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        WindowCompat.setDecorFitsSystemWindows(window, false)
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+        )
 
         val prefs = PreferencesStore(this)
         NotificationHelper.ensureChannels(this)
@@ -50,23 +61,33 @@ class MainActivity : ComponentActivity() {
             CompositionLocalProvider(
                 LocalLayoutDirection provides if (isArabic) LayoutDirection.Rtl else LayoutDirection.Ltr
             ) {
-                XoTheme {
-                    if (inSecretChat) {
-                        HiddenChatScreen(
-                            prefs = prefs,
-                            isArabic = isArabic,
-                            onQuickHide = { inSecretChat = false }
-                        )
-                    } else {
-                        GamesHomeScreen(
-                            prefs = prefs,
-                            isArabic = isArabic,
-                            onLanguageChanged = { newLang ->
-                                lang = newLang
-                                prefs.language = newLang
-                            },
-                            onUnlockSecretChat = { inSecretChat = true }
-                        )
+                XoTheme(isArabic = isArabic) {
+                    AnimatedContent(
+                        targetState = inSecretChat,
+                        transitionSpec = {
+                            (fadeIn(spring(stiffness = Spring.StiffnessMediumLow)) +
+                                scaleIn(initialScale = 0.96f, animationSpec = spring(stiffness = Spring.StiffnessMediumLow))) togetherWith
+                                fadeOut(spring(stiffness = Spring.StiffnessMedium))
+                        },
+                        label = "rootTransition"
+                    ) { secret ->
+                        if (secret) {
+                            HiddenChatScreen(
+                                prefs = prefs,
+                                isArabic = isArabic,
+                                onQuickHide = { inSecretChat = false }
+                            )
+                        } else {
+                            GamesHomeScreen(
+                                prefs = prefs,
+                                isArabic = isArabic,
+                                onLanguageChanged = { newLang ->
+                                    lang = newLang
+                                    prefs.language = newLang
+                                },
+                                onUnlockSecretChat = { inSecretChat = true }
+                            )
+                        }
                     }
                 }
             }

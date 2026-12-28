@@ -11,6 +11,15 @@ import android.util.Base64
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -26,9 +35,9 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.Send
-import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -38,18 +47,34 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import com.airbnb.lottie.compose.LottieAnimation
+import com.airbnb.lottie.compose.LottieCompositionSpec
+import com.airbnb.lottie.compose.LottieConstants
+import com.airbnb.lottie.compose.rememberLottieComposition
+import com.xo.app.R
 import com.xo.app.data.*
 import com.xo.app.ui.components.AppleEmoji
 import com.xo.app.ui.components.AppleEmojiMap
+import com.xo.app.ui.components.AppleEmojiText
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.HazeStyle
+import dev.chrisbanes.haze.haze
+import dev.chrisbanes.haze.hazeChild
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -75,6 +100,8 @@ fun HiddenChatScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
+    val hazeState = remember { HazeState() }
+    val haptic = LocalHapticFeedback.current
 
     val roomId = remember { prefs.currentRoomId }
     val roomPin = remember { prefs.currentRoomPin }
@@ -199,6 +226,7 @@ fun HiddenChatScreen(
     fun sendText() {
         val text = input.trim()
         if (text.isEmpty()) return
+        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         input = ""
         showEmojiDrawer = false
         val editTarget = editingMsg
@@ -229,12 +257,13 @@ fun HiddenChatScreen(
             }
             syncNow()
             if (displayedMessages.isNotEmpty()) {
-                listState.animateScrollToItem(displayedMessages.size)
+                listState.animateScrollToItem(displayedMessages.size - 1)
             }
         }
     }
 
     fun toggleRecording() {
+        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
         if (!isRecording) {
             try {
                 val file = File(context.cacheDir, "vn_${System.currentTimeMillis()}.m4a")
@@ -353,22 +382,83 @@ fun HiddenChatScreen(
         context.startActivity(Intent.createChooser(intent, if (isArabic) "تصدير نسخة احتياطية" else "Export Backup"))
     }
 
-    // Main Root with Telegram Doodle Background & Proper Insets
+    // Main Root with Telegram Doodle Background, Haze Blur & Proper System/IME Insets
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(palette.bg)
     ) {
-        TelegramDoodleBackground(color = Color.White.copy(alpha = 0.035f))
-
-        Column(
+        // Background + Messages Layer (Haze Source)
+        Box(
             modifier = Modifier
                 .fillMaxSize()
-                .statusBarsPadding()
-                .navigationBarsPadding()
-                .imePadding()
+                .haze(state = hazeState)
         ) {
-            // === FLOATING PILLS HEADER (Telegram Style) ===
+            TelegramDoodleBackground()
+
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .imePadding()
+            ) {
+                if (displayedMessages.isEmpty()) {
+                    EmptyChatCard(
+                        isArabic = isArabic,
+                        palette = palette,
+                        modifier = Modifier.align(Alignment.Center)
+                    )
+                } else {
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        contentPadding = PaddingValues(
+                            top = if (showSearch || incomingCall != null || (pinned?.text?.isNotEmpty() == true)) 124.dp else 70.dp,
+                            bottom = if (showEmojiDrawer) 260.dp else 80.dp
+                        )
+                    ) {
+                        items(displayedMessages, key = { it.fbKey }) { msg ->
+                            val isMine = msg.from == myUid
+                            val isRead = isMine && otherReadTs >= msg.time
+                            val peer = users[msg.from]
+                            MessageBubble(
+                                msg = msg,
+                                isMine = isMine,
+                                isRead = isRead,
+                                senderLabel = if (isMine) "" else (peer?.name ?: msg.senderName),
+                                senderAvatar = if (isMine) null else peer?.avatar,
+                                palette = palette,
+                                isPlaying = playingKey == msg.fbKey,
+                                playbackSpeed = playbackSpeed,
+                                onToggleSpeed = {
+                                    playbackSpeed = when (playbackSpeed) {
+                                        1.0f -> 1.5f
+                                        1.5f -> 2.0f
+                                        else -> 1.0f
+                                    }
+                                },
+                                onPlayAudio = { playAudio(msg) },
+                                onOpenImage = { viewingImageB64 = msg.mediaData },
+                                onAvatarClick = { if (peer != null) viewingProfile = peer },
+                                onClick = { selectedMsg = msg }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // === TOP FLOATING PILLS HEADER (Telegram Glass Style) ===
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .align(Alignment.TopCenter)
+                .statusBarsPadding()
+        ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -376,32 +466,41 @@ fun HiddenChatScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                // Separate circular quick-hide / back button
+                // Circular quick-hide / back button
                 Box(
                     modifier = Modifier
                         .size(44.dp)
                         .clip(CircleShape)
-                        .background(palette.surface.copy(alpha = 0.92f))
-                        .border(1.dp, Color.White.copy(alpha = 0.08f), CircleShape)
-                        .clickable(onClick = onQuickHide),
+                        .hazeChild(
+                            state = hazeState,
+                            style = HazeStyle(tint = palette.surface.copy(alpha = 0.72f), blurRadius = 20.dp)
+                        )
+                        .border(1.dp, Color.White.copy(alpha = 0.10f), CircleShape)
+                        .clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onQuickHide()
+                        },
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        Icons.AutoMirrored.Filled.ArrowBack,
+                        Icons.AutoMirrored.Rounded.ArrowBack,
                         contentDescription = "Hide",
                         tint = Color.White,
                         modifier = Modifier.size(20.dp)
                     )
                 }
 
-                // Center pill: Avatar + Room/Peer Name + Status
+                // Center pill: Avatar + Name + Status
                 Row(
                     modifier = Modifier
                         .weight(1f)
                         .height(44.dp)
                         .clip(RoundedCornerShape(22.dp))
-                        .background(palette.surface.copy(alpha = 0.92f))
-                        .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(22.dp))
+                        .hazeChild(
+                            state = hazeState,
+                            style = HazeStyle(tint = palette.surface.copy(alpha = 0.72f), blurRadius = 20.dp)
+                        )
+                        .border(1.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(22.dp))
                         .clickable { showMembersDialog = true }
                         .padding(horizontal = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -443,22 +542,28 @@ fun HiddenChatScreen(
                         modifier = Modifier
                             .height(44.dp)
                             .clip(RoundedCornerShape(22.dp))
-                            .background(palette.surface.copy(alpha = 0.92f))
-                            .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(22.dp))
+                            .hazeChild(
+                                state = hazeState,
+                                style = HazeStyle(tint = palette.surface.copy(alpha = 0.72f), blurRadius = 20.dp)
+                            )
+                            .border(1.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(22.dp))
                             .padding(horizontal = 4.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         IconButton(
-                            onClick = { scope.launch { FirebaseRestClient.startCallSignal(myUid, prefs.username, roomId) } },
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                scope.launch { FirebaseRestClient.startCallSignal(myUid, prefs.username, roomId) }
+                            },
                             modifier = Modifier.size(36.dp)
                         ) {
-                            Icon(Icons.Default.Call, contentDescription = null, tint = Color.White, modifier = Modifier.size(19.dp))
+                            Icon(Icons.Rounded.Call, contentDescription = null, tint = Color.White, modifier = Modifier.size(19.dp))
                         }
                         IconButton(
                             onClick = { showMenu = true },
                             modifier = Modifier.size(36.dp)
                         ) {
-                            Icon(Icons.Default.MoreVert, contentDescription = null, tint = Color.White, modifier = Modifier.size(19.dp))
+                            Icon(Icons.Rounded.MoreVert, contentDescription = null, tint = Color.White, modifier = Modifier.size(19.dp))
                         }
                     }
 
@@ -469,37 +574,37 @@ fun HiddenChatScreen(
                     ) {
                         DropdownMenuItem(
                             text = { Text(if (isArabic) "بحث" else "Search", color = Color.White) },
-                            leadingIcon = { Icon(Icons.Default.Search, null, tint = palette.accent) },
+                            leadingIcon = { Icon(Icons.Rounded.Search, null, tint = palette.accent) },
                             onClick = { showSearch = !showSearch; showMenu = false }
                         )
                         DropdownMenuItem(
                             text = { Text(if (isArabic) "مزامنة" else "Sync", color = Color.White) },
-                            leadingIcon = { Icon(Icons.Default.Sync, null, tint = palette.accent) },
+                            leadingIcon = { Icon(Icons.Rounded.Sync, null, tint = palette.accent) },
                             onClick = { scope.launch { syncNow() }; showMenu = false }
                         )
                         DropdownMenuItem(
                             text = { Text(if (isArabic) "ثيم المحادثة" else "Chat Theme", color = Color.White) },
-                            leadingIcon = { Icon(Icons.Default.Palette, null, tint = palette.accent) },
+                            leadingIcon = { Icon(Icons.Rounded.Palette, null, tint = palette.accent) },
                             onClick = { showThemeDialog = true; showMenu = false }
                         )
                         DropdownMenuItem(
                             text = { Text(if (isArabic) "الرسائل المؤقتة" else "Disappearing", color = Color.White) },
-                            leadingIcon = { Icon(Icons.Default.Timer, null, tint = palette.accent) },
+                            leadingIcon = { Icon(Icons.Rounded.Timer, null, tint = palette.accent) },
                             onClick = { showTimerDialog = true; showMenu = false }
                         )
                         DropdownMenuItem(
                             text = { Text(if (isArabic) "ملفي الشخصي" else "My Profile", color = Color.White) },
-                            leadingIcon = { Icon(Icons.Default.Person, null, tint = palette.accent) },
+                            leadingIcon = { Icon(Icons.Rounded.Person, null, tint = palette.accent) },
                             onClick = { showMyProfileDialog = true; showMenu = false }
                         )
                         DropdownMenuItem(
                             text = { Text(if (isArabic) "تصدير النسخة" else "Export Backup", color = Color.White) },
-                            leadingIcon = { Icon(Icons.Default.Download, null, tint = palette.accent) },
+                            leadingIcon = { Icon(Icons.Rounded.Download, null, tint = palette.accent) },
                             onClick = { exportBackup(); showMenu = false }
                         )
                         DropdownMenuItem(
                             text = { Text(if (isArabic) "حذف الكل" else "Clear All", color = Color(0xFFF43F5E)) },
-                            leadingIcon = { Icon(Icons.Default.DeleteSweep, null, tint = Color(0xFFF43F5E)) },
+                            leadingIcon = { Icon(Icons.Rounded.DeleteSweep, null, tint = Color(0xFFF43F5E)) },
                             onClick = {
                                 scope.launch {
                                     FirebaseRestClient.clearAllMessages(roomId)
@@ -512,13 +617,19 @@ fun HiddenChatScreen(
                 }
             }
 
-            if (showSearch) {
+            AnimatedVisibility(visible = showSearch) {
                 OutlinedTextField(
                     value = searchQuery,
                     onValueChange = { searchQuery = it },
                     placeholder = { Text(if (isArabic) "بحث في الرسائل..." else "Search messages...") },
                     singleLine = true,
                     shape = RoundedCornerShape(22.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = palette.surface.copy(alpha = 0.90f),
+                        unfocusedContainerColor = palette.surface.copy(alpha = 0.85f),
+                        focusedTextColor = Color.White,
+                        unfocusedTextColor = Color.White
+                    ),
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 12.dp, vertical = 4.dp)
@@ -530,8 +641,8 @@ fun HiddenChatScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 12.dp, vertical = 4.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(Color(0xFF064E3B))
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(Color(0xFF064E3B).copy(alpha = 0.94f))
                         .padding(horizontal = 14.dp, vertical = 8.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
@@ -549,102 +660,53 @@ fun HiddenChatScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 12.dp, vertical = 2.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(palette.surface.copy(alpha = 0.88f))
+                            .clip(RoundedCornerShape(14.dp))
+                            .hazeChild(
+                                state = hazeState,
+                                style = HazeStyle(tint = palette.surface.copy(alpha = 0.78f), blurRadius = 16.dp)
+                            )
+                            .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(14.dp))
                             .padding(horizontal = 12.dp, vertical = 6.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                            Icon(Icons.Default.PushPin, null, tint = palette.accent, modifier = Modifier.size(15.dp))
+                            Icon(Icons.Rounded.PushPin, null, tint = palette.accent, modifier = Modifier.size(15.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text(pin.text, color = Color.White, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            AppleEmojiText(pin.text, color = Color.White, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                         IconButton(onClick = { scope.launch { FirebaseRestClient.setPinned(null, roomId); syncNow() } }, modifier = Modifier.size(22.dp)) {
-                            Icon(Icons.Default.Close, null, tint = Color.Gray, modifier = Modifier.size(15.dp))
+                            Icon(Icons.Rounded.Close, null, tint = Color.Gray, modifier = Modifier.size(15.dp))
                         }
                     }
                 }
             }
+        }
 
-            // Messages List OR Soft Empty State
-            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                if (displayedMessages.isEmpty()) {
-                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Column(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(24.dp))
-                                .background(palette.surface.copy(alpha = 0.78f))
-                                .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(24.dp))
-                                .padding(horizontal = 28.dp, vertical = 22.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            AppleEmoji("✨", size = 34.dp)
-                            Text(
-                                if (isArabic) "ما من رسائل هنا بعد..." else "No messages here yet...",
-                                color = Color.White,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 15.sp
-                            )
-                            Text(
-                                if (isArabic) "أرسل رسالة أو صورة لبدء المحادثة المشفّرة" else "Send a message or photo to start chatting",
-                                color = Color(0xFF94A3B8),
-                                fontSize = 12.sp,
-                                textAlign = TextAlign.Center
-                            )
-                        }
-                    }
-                } else {
-                    LazyColumn(
-                        state = listState,
-                        modifier = Modifier.fillMaxSize().padding(horizontal = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                        contentPadding = PaddingValues(vertical = 8.dp)
-                    ) {
-                        items(displayedMessages, key = { it.fbKey }) { msg ->
-                            val isMine = msg.from == myUid
-                            val isRead = isMine && otherReadTs >= msg.time
-                            val peer = users[msg.from]
-                            MessageBubble(
-                                msg = msg,
-                                isMine = isMine,
-                                isRead = isRead,
-                                senderLabel = if (isMine) "" else (peer?.name ?: msg.senderName),
-                                senderAvatar = if (isMine) null else peer?.avatar,
-                                palette = palette,
-                                isPlaying = playingKey == msg.fbKey,
-                                playbackSpeed = playbackSpeed,
-                                onToggleSpeed = {
-                                    playbackSpeed = when (playbackSpeed) {
-                                        1.0f -> 1.5f
-                                        1.5f -> 2.0f
-                                        else -> 1.0f
-                                    }
-                                },
-                                onPlayAudio = { playAudio(msg) },
-                                onOpenImage = { viewingImageB64 = msg.mediaData },
-                                onAvatarClick = { if (peer != null) viewingProfile = peer },
-                                onClick = { selectedMsg = msg }
-                            )
-                        }
-                    }
-                }
-            }
-
-            // Reply / Edit Banner
+        // === BOTTOM FLOATING COMPOSER & EMOJI DRAWER ===
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .imePadding()
+        ) {
             if (replyTo != null || editingMsg != null) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 2.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(palette.surface.copy(alpha = 0.92f))
+                        .padding(horizontal = 12.dp, vertical = 3.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .hazeChild(
+                            state = hazeState,
+                            style = HazeStyle(tint = palette.surface.copy(alpha = 0.85f), blurRadius = 18.dp)
+                        )
+                        .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(14.dp))
                         .padding(horizontal = 12.dp, vertical = 6.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
+                    AppleEmojiText(
                         text = if (editingMsg != null) (if (isArabic) "تعديل: ${editingMsg?.text}" else "Edit: ${editingMsg?.text}")
                         else (if (isArabic) "رد على: ${replyTo?.text}" else "Reply: ${replyTo?.text}"),
                         color = palette.accent,
@@ -654,19 +716,24 @@ fun HiddenChatScreen(
                         modifier = Modifier.weight(1f)
                     )
                     IconButton(onClick = { replyTo = null; editingMsg = null }, modifier = Modifier.size(22.dp)) {
-                        Icon(Icons.Default.Close, null, tint = Color.Gray, modifier = Modifier.size(15.dp))
+                        Icon(Icons.Rounded.Close, null, tint = Color.Gray, modifier = Modifier.size(15.dp))
                     }
                 }
             }
 
-            // iOS Apple Emoji Picker Drawer
-            if (showEmojiDrawer) {
+            AnimatedVisibility(visible = showEmojiDrawer) {
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(6),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(170.dp)
-                        .background(palette.surface.copy(alpha = 0.96f))
+                        .height(190.dp)
+                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                        .clip(RoundedCornerShape(22.dp))
+                        .hazeChild(
+                            state = hazeState,
+                            style = HazeStyle(tint = palette.surface.copy(alpha = 0.88f), blurRadius = 22.dp)
+                        )
+                        .border(1.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(22.dp))
                         .padding(8.dp),
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -675,7 +742,10 @@ fun HiddenChatScreen(
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(10.dp))
-                                .clickable { input += em }
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    input += em
+                                }
                                 .padding(6.dp),
                             contentAlignment = Alignment.Center
                         ) {
@@ -685,7 +755,7 @@ fun HiddenChatScreen(
                 }
             }
 
-            // === BOTTOM COMPOSER PILL (Telegram Style) ===
+            // Bottom Composer Pill (Telegram Glass Style)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -697,14 +767,17 @@ fun HiddenChatScreen(
                     modifier = Modifier
                         .weight(1f)
                         .clip(RoundedCornerShape(26.dp))
-                        .background(palette.surface.copy(alpha = 0.94f))
-                        .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(26.dp))
+                        .hazeChild(
+                            state = hazeState,
+                            style = HazeStyle(tint = palette.surface.copy(alpha = 0.78f), blurRadius = 20.dp)
+                        )
+                        .border(1.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(26.dp))
                         .padding(horizontal = 6.dp, vertical = 2.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     IconButton(onClick = { showEmojiDrawer = !showEmojiDrawer }, modifier = Modifier.size(38.dp)) {
                         Icon(
-                            if (showEmojiDrawer) Icons.Default.Keyboard else Icons.Default.Mood,
+                            if (showEmojiDrawer) Icons.Rounded.Keyboard else Icons.Rounded.Mood,
                             contentDescription = null,
                             tint = if (showEmojiDrawer) palette.accent else Color(0xFF94A3B8)
                         )
@@ -728,11 +801,11 @@ fun HiddenChatScreen(
                         modifier = Modifier.weight(1f)
                     )
                     IconButton(onClick = { imagePicker.launch("image/*") }, modifier = Modifier.size(38.dp)) {
-                        Icon(Icons.Default.AttachFile, contentDescription = null, tint = Color(0xFF94A3B8))
+                        Icon(Icons.Rounded.AttachFile, contentDescription = null, tint = Color(0xFF94A3B8))
                     }
                 }
 
-                // Circular blue Mic / Send toggle button
+                // Circular blue Mic / Send animated morph button
                 Box(
                     modifier = Modifier
                         .size(48.dp)
@@ -743,13 +816,26 @@ fun HiddenChatScreen(
                         },
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(
-                        if (input.isBlank()) (if (isRecording) Icons.Default.Stop else Icons.Default.Mic)
-                        else Icons.AutoMirrored.Filled.Send,
-                        contentDescription = null,
-                        tint = if (isRecording) Color.White else palette.bg,
-                        modifier = Modifier.size(22.dp)
-                    )
+                    AnimatedContent(
+                        targetState = if (input.isNotBlank()) "send" else if (isRecording) "stop" else "mic",
+                        transitionSpec = {
+                            (scaleIn(spring(dampingRatio = Spring.DampingRatioMediumBouncy)) + fadeIn()) togetherWith
+                                (scaleOut() + fadeOut())
+                        },
+                        label = "sendMicMorph"
+                    ) { state ->
+                        val icon = when (state) {
+                            "send" -> Icons.AutoMirrored.Rounded.Send
+                            "stop" -> Icons.Rounded.Stop
+                            else -> Icons.Rounded.Mic
+                        }
+                        Icon(
+                            icon,
+                            contentDescription = null,
+                            tint = if (isRecording) Color.White else palette.bg,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
                 }
             }
         }
@@ -767,6 +853,7 @@ fun HiddenChatScreen(
                             modifier = Modifier
                                 .clip(CircleShape)
                                 .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     scope.launch {
                                         FirebaseRestClient.setReaction(msg.fbKey, myUid, emoji, roomId)
                                         syncNow()
@@ -834,22 +921,28 @@ fun HiddenChatScreen(
             containerColor = palette.surface,
             title = { Text(if (isArabic) "ملفي الشخصي" else "My Profile", color = Color.White, fontWeight = FontWeight.Bold) },
             text = {
-                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
                     Box(modifier = Modifier.clickable { avatarPicker.launch("image/*") }) {
-                        AvatarCircle(base64 = avatarData, name = nameInput, size = 76.dp, accent = palette.accent)
+                        AvatarCircle(base64 = avatarData, name = nameInput, size = 80.dp, accent = palette.accent)
                     }
                     Text(if (isArabic) "اضغط لتغيير الصورة" else "Tap to change avatar", color = palette.accent, fontSize = 11.sp)
                     OutlinedTextField(
                         value = nameInput,
                         onValueChange = { if (it.length <= 40) nameInput = it },
                         label = { Text(if (isArabic) "الاسم" else "Name") },
-                        singleLine = true
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
                     )
                     OutlinedTextField(
                         value = bioInput,
                         onValueChange = { if (it.length <= 120) bioInput = it },
                         label = { Text(if (isArabic) "النبذة" else "Bio") },
-                        maxLines = 2
+                        maxLines = 2,
+                        modifier = Modifier.fillMaxWidth()
                     )
                 }
             },
@@ -1015,7 +1108,7 @@ fun HiddenChatScreen(
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Text(label, color = Color.White)
-                            if (disappearSec == sec) Icon(Icons.Default.Check, null, tint = palette.accent)
+                            if (disappearSec == sec) Icon(Icons.Rounded.Check, null, tint = palette.accent)
                         }
                     }
                 }
@@ -1026,26 +1119,66 @@ fun HiddenChatScreen(
 }
 
 @Composable
-private fun TelegramDoodleBackground(color: Color) {
+private fun EmptyChatCard(
+    isArabic: Boolean,
+    palette: ChatThemePalette,
+    modifier: Modifier = Modifier
+) {
+    val composition by rememberLottieComposition(LottieCompositionSpec.Asset("empty_chat_lottie.json"))
+    Column(
+        modifier = modifier
+            .padding(horizontal = 32.dp)
+            .clip(RoundedCornerShape(26.dp))
+            .background(palette.surface.copy(alpha = 0.82f))
+            .border(1.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(26.dp))
+            .padding(horizontal = 28.dp, vertical = 22.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        if (composition != null) {
+            LottieAnimation(
+                composition = composition,
+                iterations = LottieConstants.IterateForever,
+                modifier = Modifier.size(64.dp)
+            )
+        } else {
+            AppleEmoji("✨", size = 36.dp)
+        }
+        Text(
+            if (isArabic) "ما من رسائل هنا بعد..." else "No messages here yet...",
+            color = Color.White,
+            fontWeight = FontWeight.Bold,
+            fontSize = 15.sp,
+            textAlign = TextAlign.Center
+        )
+        Text(
+            if (isArabic) "أرسل رسالة أو صورة لبدء المحادثة المشفّرة" else "Send a message or photo to start chatting",
+            color = Color(0xFF94A3B8),
+            fontSize = 12.sp,
+            textAlign = TextAlign.Center
+        )
+    }
+}
+
+@Composable
+private fun TelegramDoodleBackground() {
+    val tilePainter = painterResource(id = R.drawable.bg_telegram_doodle)
     Canvas(modifier = Modifier.fillMaxSize()) {
-        val step = 110f
-        var y = 30f
-        var row = 0
+        val tileSize = tilePainter.intrinsicSize
+        val w = if (tileSize.width > 0f) tileSize.width else 180.dp.toPx()
+        val h = if (tileSize.height > 0f) tileSize.height else 180.dp.toPx()
+        var y = 0f
         while (y < size.height) {
-            var x = if (row % 2 == 0) 20f else 75f
+            var x = 0f
             while (x < size.width) {
-                when (((x / step).toInt() + row) % 3) {
-                    0 -> drawCircle(color, radius = 12f, center = Offset(x, y))
-                    1 -> drawLine(color, Offset(x - 10f, y - 10f), Offset(x + 10f, y + 10f), strokeWidth = 3f)
-                    else -> {
-                        drawLine(color, Offset(x - 9f, y), Offset(x + 9f, y), strokeWidth = 3f)
-                        drawLine(color, Offset(x, y - 9f), Offset(x, y + 9f), strokeWidth = 3f)
+                translate(left = x, top = y) {
+                    with(tilePainter) {
+                        draw(size = androidx.compose.ui.geometry.Size(w, h))
                     }
                 }
-                x += step
+                x += w
             }
-            y += step
-            row++
+            y += h
         }
     }
 }
@@ -1061,14 +1194,14 @@ private fun AvatarCircle(base64: String?, name: String, size: Dp, accent: Color)
             modifier = Modifier
                 .size(size)
                 .clip(CircleShape)
-                .border(1.dp, accent.copy(alpha = 0.5f), CircleShape)
+                .border(1.dp, accent.copy(alpha = 0.55f), CircleShape)
         )
     } else {
         Box(
             modifier = Modifier
                 .size(size)
                 .clip(CircleShape)
-                .background(Brush.linearGradient(listOf(accent.copy(0.35f), Color(0xFF4F46E5).copy(0.35f)))),
+                .background(Brush.linearGradient(listOf(accent.copy(0.38f), Color(0xFF4F46E5).copy(0.38f)))),
             contentAlignment = Alignment.Center
         ) {
             Text(
@@ -1098,6 +1231,25 @@ private fun MessageBubble(
     onClick: () -> Unit
 ) {
     val timeStr = remember(msg.time) { SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(msg.time)) }
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val bubbleShape = remember(isMine, isRtl) {
+        if (isMine) {
+            RoundedCornerShape(
+                topStart = 18.dp,
+                topEnd = 18.dp,
+                bottomStart = if (isRtl) 6.dp else 18.dp,
+                bottomEnd = if (isRtl) 18.dp else 6.dp
+            )
+        } else {
+            RoundedCornerShape(
+                topStart = 18.dp,
+                topEnd = 18.dp,
+                bottomStart = if (isRtl) 18.dp else 6.dp,
+                bottomEnd = if (isRtl) 6.dp else 18.dp
+            )
+        }
+    }
+
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = if (isMine) Arrangement.End else Arrangement.Start,
@@ -1117,8 +1269,9 @@ private fun MessageBubble(
             Box(
                 modifier = Modifier
                     .widthIn(max = 280.dp)
-                    .clip(RoundedCornerShape(18.dp))
+                    .clip(bubbleShape)
                     .background(bubbleBg)
+                    .border(0.7.dp, Color.White.copy(alpha = 0.08f), bubbleShape)
                     .clickable(onClick = onClick)
                     .padding(horizontal = 12.dp, vertical = 8.dp)
             ) {
@@ -1134,7 +1287,13 @@ private fun MessageBubble(
                                 .background(Color.Black.copy(alpha = 0.25f))
                                 .padding(horizontal = 8.dp, vertical = 4.dp)
                         ) {
-                            Text(msg.replyToText, color = Color.White.copy(alpha = 0.85f), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            AppleEmojiText(
+                                text = msg.replyToText,
+                                color = Color.White.copy(alpha = 0.85f),
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                     }
                     when (msg.type) {
@@ -1152,14 +1311,14 @@ private fun MessageBubble(
                                         .clickable(onClick = onOpenImage)
                                 )
                             } else {
-                                Text(msg.text, color = Color.White, fontSize = 14.sp)
+                                AppleEmojiText(msg.text, color = Color.White, fontSize = 14.sp)
                             }
                         }
                         "audio" -> {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 IconButton(onClick = onPlayAudio, modifier = Modifier.size(34.dp)) {
                                     Icon(
-                                        if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                        if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                                         contentDescription = null,
                                         tint = Color.White
                                     )
@@ -1170,7 +1329,7 @@ private fun MessageBubble(
                                 }
                             }
                         }
-                        else -> Text(msg.text, color = Color.White, fontSize = 14.sp)
+                        else -> AppleEmojiText(msg.text, color = Color.White, fontSize = 14.sp)
                     }
 
                     Row(
@@ -1182,7 +1341,7 @@ private fun MessageBubble(
                         Text(timeStr, color = Color.White.copy(alpha = 0.7f), fontSize = 10.sp)
                         if (isMine) {
                             Icon(
-                                if (isRead) Icons.Default.DoneAll else Icons.Default.Done,
+                                if (isRead) Icons.Rounded.DoneAll else Icons.Rounded.Done,
                                 contentDescription = null,
                                 tint = if (isRead) Color(0xFF38BDF8) else Color.White.copy(alpha = 0.7f),
                                 modifier = Modifier.size(14.dp)
@@ -1193,8 +1352,14 @@ private fun MessageBubble(
             }
             if (msg.reactions.isNotEmpty()) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    modifier = Modifier
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(palette.surface.copy(alpha = 0.85f))
+                        .border(0.7.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(12.dp))
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     msg.reactions.values.distinct().forEach { e ->
                         AppleEmoji(e, size = 16.dp)

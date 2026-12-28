@@ -1,9 +1,22 @@
 package com.xo.app.ui.games
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -17,11 +30,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.GridView
-import androidx.compose.material.icons.filled.Psychology
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.SportsEsports
+import androidx.compose.material.icons.rounded.GridView
+import androidx.compose.material.icons.rounded.Notifications
+import androidx.compose.material.icons.rounded.Psychology
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.SportsEsports
+import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -32,20 +47,34 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.exyte.animatednavbar.AnimatedNavigationBar
+import com.exyte.animatednavbar.animation.balltrajectory.Parabolic
+import com.exyte.animatednavbar.animation.indendshape.Height
+import com.exyte.animatednavbar.animation.indendshape.ShapeCornerRadius
+import com.exyte.animatednavbar.utils.noRippleClickable
 import com.xo.app.data.GameStats
 import com.xo.app.data.PreferencesStore
 import com.xo.app.notifications.NotificationHelper
 import com.xo.app.notifications.XoAlertService
 import com.xo.app.ui.components.AppleEmoji
 import com.xo.app.ui.theme.*
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.HazeStyle
+import dev.chrisbanes.haze.haze
+import dev.chrisbanes.haze.hazeChild
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -58,9 +87,20 @@ fun GamesHomeScreen(
 ) {
     var tab by remember { mutableIntStateOf(0) }
     var stats by remember { mutableStateOf(prefs.getGameStats()) }
+    val hazeState = remember { HazeState() }
+    val haptic = LocalHapticFeedback.current
 
     fun refreshStats() {
         stats = prefs.getGameStats()
+    }
+
+    val navItems = remember(isArabic) {
+        listOf(
+            Icons.Rounded.GridView to "XO",
+            Icons.Rounded.SportsEsports to (if (isArabic) "حجر" else "RPS"),
+            Icons.Rounded.Psychology to (if (isArabic) "الذاكرة" else "Memory"),
+            Icons.Rounded.Settings to (if (isArabic) "إعدادات" else "Settings")
+        )
     }
 
     Box(
@@ -68,29 +108,91 @@ fun GamesHomeScreen(
             .fillMaxSize()
             .background(Brush.verticalGradient(listOf(XoBackground, XoBackgroundEnd)))
     ) {
+        // Subtle ambient neon orbs in background so Haze glassmorphism has depth
+        Canvas(
+            modifier = Modifier
+                .fillMaxSize()
+                .haze(state = hazeState)
+        ) {
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(XoPrimary.copy(alpha = 0.14f), Color.Transparent),
+                    center = Offset(size.width * 0.18f, size.height * 0.16f),
+                    radius = size.width * 0.55f
+                ),
+                center = Offset(size.width * 0.18f, size.height * 0.16f),
+                radius = size.width * 0.55f
+            )
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(XoMagenta.copy(alpha = 0.13f), Color.Transparent),
+                    center = Offset(size.width * 0.85f, size.height * 0.78f),
+                    radius = size.width * 0.55f
+                ),
+                center = Offset(size.width * 0.85f, size.height * 0.78f),
+                radius = size.width * 0.55f
+            )
+        }
+
         Scaffold(
             containerColor = Color.Transparent,
+            contentWindowInsets = WindowInsets(0, 0, 0, 0),
             bottomBar = {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .navigationBarsPadding()
+                        .imePadding()
                         .padding(horizontal = 16.dp, vertical = 10.dp)
                 ) {
-                    Row(
+                    AnimatedNavigationBar(
+                        selectedIndex = tab,
                         modifier = Modifier
                             .fillMaxWidth()
+                            .height(64.dp)
                             .clip(RoundedCornerShape(26.dp))
-                            .background(XoSurface.copy(alpha = 0.92f))
-                            .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(26.dp))
-                            .padding(horizontal = 8.dp, vertical = 6.dp),
-                        horizontalArrangement = Arrangement.SpaceEvenly,
-                        verticalAlignment = Alignment.CenterVertically
+                            .border(1.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(26.dp)),
+                        cornerRadius = ShapeCornerRadius(
+                            topLeft = 26f,
+                            topRight = 26f,
+                            bottomRight = 26f,
+                            bottomLeft = 26f
+                        ),
+                        ballAnimation = Parabolic(tween(320, easing = FastOutSlowInEasing)),
+                        indentAnimation = Height(tween(320, easing = FastOutSlowInEasing)),
+                        barColor = XoSurface.copy(alpha = 0.90f),
+                        ballColor = XoPrimary
                     ) {
-                        BottomNavItem(tab == 0, Icons.Default.GridView, "XO") { tab = 0 }
-                        BottomNavItem(tab == 1, Icons.Default.SportsEsports, if (isArabic) "حجر" else "RPS") { tab = 1 }
-                        BottomNavItem(tab == 2, Icons.Default.Psychology, if (isArabic) "الذاكرة" else "Memory") { tab = 2 }
-                        BottomNavItem(tab == 3, Icons.Default.Settings, if (isArabic) "إعدادات" else "Settings") { tab = 3 }
+                        navItems.forEachIndexed { idx, (icon, label) ->
+                            val selected = tab == idx
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .noRippleClickable {
+                                        if (tab != idx) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            tab = idx
+                                        }
+                                    },
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center
+                            ) {
+                                Icon(
+                                    imageVector = icon,
+                                    contentDescription = label,
+                                    tint = if (selected) XoPrimary else XoTextSecondary,
+                                    modifier = Modifier.size(if (selected) 23.dp else 21.dp)
+                                )
+                                Spacer(Modifier.height(2.dp))
+                                Text(
+                                    text = label,
+                                    color = if (selected) XoPrimary else XoTextSecondary,
+                                    fontSize = 10.sp,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    maxLines = 1
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -101,57 +203,51 @@ fun GamesHomeScreen(
                     .statusBarsPadding()
                     .padding(padding)
             ) {
-                when (tab) {
-                    0 -> XoBoardGame(isArabic, stats) { res ->
-                        prefs.recordXoResult(res)
-                        refreshStats()
-                    }
-                    1 -> RpsGame(isArabic, stats) { res ->
-                        prefs.recordRpsResult(res)
-                        refreshStats()
-                    }
-                    2 -> MemoryGame(isArabic, stats) { moves ->
-                        prefs.recordMemoryMoves(moves)
-                        refreshStats()
-                    }
-                    3 -> SettingsScreen(
-                        prefs = prefs,
-                        isArabic = isArabic,
-                        stats = stats,
-                        onLanguageChanged = onLanguageChanged,
-                        onResetStats = {
-                            prefs.resetGameStats()
+                AnimatedContent(
+                    targetState = tab,
+                    transitionSpec = {
+                        val direction = if (targetState > initialState) 1 else -1
+                        (fadeIn(spring(stiffness = Spring.StiffnessMediumLow)) +
+                            slideInHorizontally(
+                                initialOffsetX = { it / 8 * direction },
+                                animationSpec = spring(stiffness = Spring.StiffnessMediumLow)
+                            )) togetherWith
+                            (fadeOut(tween(180)) +
+                                slideOutHorizontally(
+                                    targetOffsetX = { -it / 8 * direction },
+                                    animationSpec = tween(180)
+                                ))
+                    },
+                    label = "tabTransition"
+                ) { currentTab ->
+                    when (currentTab) {
+                        0 -> XoBoardGame(isArabic, stats, hazeState) { res ->
+                            prefs.recordXoResult(res)
                             refreshStats()
-                        },
-                        onUnlockSecretChat = onUnlockSecretChat
-                    )
+                        }
+                        1 -> RpsGame(isArabic, stats, hazeState) { res ->
+                            prefs.recordRpsResult(res)
+                            refreshStats()
+                        }
+                        2 -> MemoryGame(isArabic, stats, hazeState) { moves ->
+                            prefs.recordMemoryMoves(moves)
+                            refreshStats()
+                        }
+                        3 -> SettingsScreen(
+                            prefs = prefs,
+                            isArabic = isArabic,
+                            stats = stats,
+                            hazeState = hazeState,
+                            onLanguageChanged = onLanguageChanged,
+                            onResetStats = {
+                                prefs.resetGameStats()
+                                refreshStats()
+                            },
+                            onUnlockSecretChat = onUnlockSecretChat
+                        )
+                    }
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun BottomNavItem(
-    selected: Boolean,
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    label: String,
-    onClick: () -> Unit
-) {
-    val bg = if (selected) XoPrimary.copy(alpha = 0.16f) else Color.Transparent
-    val tint = if (selected) XoPrimary else XoTextSecondary
-    Row(
-        modifier = Modifier
-            .clip(RoundedCornerShape(20.dp))
-            .background(bg)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
-        Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(20.dp))
-        if (selected) {
-            Text(label, color = tint, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
         }
     }
 }
@@ -235,6 +331,7 @@ private fun pickAiMove(board: List<String>, level: Int): Int {
 private fun XoBoardGame(
     isArabic: Boolean,
     stats: GameStats,
+    hazeState: HazeState,
     onResult: (String) -> Unit
 ) {
     var board by remember { mutableStateOf(List(9) { "" }) }
@@ -243,6 +340,7 @@ private fun XoBoardGame(
     var winner by remember { mutableStateOf<String?>(null) }
     var winLine by remember { mutableStateOf<List<Int>>(emptyList()) }
     val scope = rememberCoroutineScope()
+    val haptic = LocalHapticFeedback.current
 
     fun reset() {
         board = List(9) { "" }
@@ -253,6 +351,7 @@ private fun XoBoardGame(
 
     fun play(index: Int) {
         if (winner != null || board[index].isNotEmpty()) return
+        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         val next = board.toMutableList()
         next[index] = turn
         board = next
@@ -260,6 +359,7 @@ private fun XoBoardGame(
         if (w != null) {
             winner = w
             winLine = line
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
             onResult(if (w == "X") "win" else if (w == "O") "loss" else "draw")
             return
         }
@@ -287,8 +387,15 @@ private fun XoBoardGame(
 
     val winLineProgress by animateFloatAsState(
         targetValue = if (winLine.size == 3) 1f else 0f,
-        animationSpec = tween(380),
+        animationSpec = tween(420, easing = FastOutSlowInEasing),
         label = "winline"
+    )
+
+    val winPulse by rememberInfiniteTransition(label = "winPulse").animateFloat(
+        initialValue = 1f,
+        targetValue = 1.06f,
+        animationSpec = infiniteRepeatable(tween(700), RepeatMode.Reverse),
+        label = "winPulseVal"
     )
 
     Column(
@@ -300,21 +407,24 @@ private fun XoBoardGame(
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         Row(
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text("X", fontSize = 36.sp, fontWeight = FontWeight.ExtraBold, color = XoPrimary)
-            Text("O", fontSize = 36.sp, fontWeight = FontWeight.ExtraBold, color = XoMagenta)
+            Text("X", fontSize = 38.sp, fontWeight = FontWeight.ExtraBold, color = XoPrimary)
+            Text("O", fontSize = 38.sp, fontWeight = FontWeight.ExtraBold, color = XoMagenta)
         }
 
-        // Modern Segmented Control
+        // Glassmorphic Segmented Control
         val modeLabels = if (isArabic) listOf("سهل", "متوسط", "صعب", "لاعبين") else listOf("Easy", "Med", "Hard", "2P")
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(16.dp))
-                .background(XoSurface)
-                .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(16.dp))
+                .clip(RoundedCornerShape(18.dp))
+                .hazeChild(
+                    state = hazeState,
+                    style = HazeStyle(tint = XoSurface.copy(alpha = 0.72f), blurRadius = 18.dp)
+                )
+                .border(1.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(18.dp))
                 .padding(4.dp),
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
@@ -323,10 +433,17 @@ private fun XoBoardGame(
                 Box(
                     modifier = Modifier
                         .weight(1f)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(if (active) Brush.horizontalGradient(listOf(XoPrimary.copy(0.28f), XoMagenta.copy(0.28f))) else Brush.horizontalGradient(listOf(Color.Transparent, Color.Transparent)))
-                        .clickable { mode = idx; reset() }
-                        .padding(vertical = 8.dp),
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(
+                            if (active) Brush.horizontalGradient(listOf(XoPrimary.copy(0.32f), XoMagenta.copy(0.32f)))
+                            else Brush.horizontalGradient(listOf(Color.Transparent, Color.Transparent))
+                        )
+                        .clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            mode = idx
+                            reset()
+                        }
+                        .padding(vertical = 9.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
@@ -340,14 +457,14 @@ private fun XoBoardGame(
             }
         }
 
-        // Capsule score bar
+        // Glassmorphic Capsule Score Bar
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            ScorePill(if (isArabic) "فوز" else "Wins", stats.xoWins, XoPrimary, Modifier.weight(1f))
-            ScorePill(if (isArabic) "تعادل" else "Draws", stats.xoDraws, XoTextSecondary, Modifier.weight(1f))
-            ScorePill(if (isArabic) "خسارة" else "Losses", stats.xoLosses, XoMagenta, Modifier.weight(1f))
+            ScorePill(if (isArabic) "فوز" else "Wins", stats.xoWins, XoPrimary, hazeState, Modifier.weight(1f))
+            ScorePill(if (isArabic) "تعادل" else "Draws", stats.xoDraws, XoTextSecondary, hazeState, Modifier.weight(1f))
+            ScorePill(if (isArabic) "خسارة" else "Losses", stats.xoLosses, XoMagenta, hazeState, Modifier.weight(1f))
         }
 
         val statusText = when (winner) {
@@ -356,23 +473,29 @@ private fun XoBoardGame(
             "D" -> if (isArabic) "تعادل!" else "Draw!"
             else -> if (isArabic) "الدور الآن: $turn" else "Turn: $turn"
         }
-        val statusColor = when (winner) {
-            "X" -> XoPrimary
-            "O" -> XoMagenta
-            else -> XoTextPrimary
-        }
+        val statusColor by animateColorAsState(
+            targetValue = when (winner) {
+                "X" -> XoPrimary
+                "O" -> XoMagenta
+                else -> if (turn == "X") XoPrimary else XoMagenta
+            },
+            label = "statusColor"
+        )
         Text(statusText, fontSize = 18.sp, fontWeight = FontWeight.Bold, color = statusColor)
 
-        // Glowing 3x3 Neon Board with animated Win Line
+        // Glowing 3x3 Neon Board with animated X/O & Win Line
         Box(
             modifier = Modifier
                 .size(296.dp)
-                .clip(RoundedCornerShape(24.dp))
-                .background(XoSurface.copy(alpha = 0.72f))
+                .clip(RoundedCornerShape(26.dp))
+                .hazeChild(
+                    state = hazeState,
+                    style = HazeStyle(tint = XoSurface.copy(alpha = 0.72f), blurRadius = 22.dp)
+                )
                 .border(
                     width = 1.5.dp,
-                    brush = Brush.linearGradient(listOf(XoPrimary.copy(0.45f), XoMagenta.copy(0.45f))),
-                    shape = RoundedCornerShape(24.dp)
+                    brush = Brush.linearGradient(listOf(XoPrimary.copy(0.55f), XoMagenta.copy(0.55f))),
+                    shape = RoundedCornerShape(26.dp)
                 )
                 .padding(12.dp),
             contentAlignment = Alignment.Center
@@ -385,34 +508,47 @@ private fun XoBoardGame(
                             val sym = board[idx]
                             val isWinCell = idx in winLine
                             val scale by animateFloatAsState(
-                                targetValue = if (sym.isNotEmpty()) 1f else 0.96f,
+                                targetValue = when {
+                                    isWinCell -> winPulse
+                                    sym.isNotEmpty() -> 1f
+                                    else -> 0.96f
+                                },
                                 animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
                                 label = "symScale"
                             )
                             val borderColor = when {
                                 isWinCell && sym == "X" -> XoPrimary
                                 isWinCell && sym == "O" -> XoMagenta
-                                sym == "X" -> XoPrimary.copy(alpha = 0.4f)
-                                sym == "O" -> XoMagenta.copy(alpha = 0.4f)
-                                else -> Color.White.copy(alpha = 0.07f)
+                                sym == "X" -> XoPrimary.copy(alpha = 0.45f)
+                                sym == "O" -> XoMagenta.copy(alpha = 0.45f)
+                                else -> Color.White.copy(alpha = 0.08f)
                             }
                             Box(
                                 modifier = Modifier
                                     .size(84.dp)
                                     .scale(scale)
                                     .clip(RoundedCornerShape(18.dp))
-                                    .background(XoBackground.copy(alpha = 0.85f))
+                                    .background(
+                                        when {
+                                            isWinCell && sym == "X" -> XoPrimary.copy(alpha = 0.16f)
+                                            isWinCell && sym == "O" -> XoMagenta.copy(alpha = 0.16f)
+                                            else -> XoBackground.copy(alpha = 0.85f)
+                                        }
+                                    )
                                     .border(if (isWinCell) 2.dp else 1.dp, borderColor, RoundedCornerShape(18.dp))
                                     .clickable { play(idx) },
                                 contentAlignment = Alignment.Center
                             ) {
-                                if (sym.isNotEmpty()) {
-                                    Text(
-                                        text = sym,
-                                        fontSize = 40.sp,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        color = if (sym == "X") XoPrimary else XoMagenta
-                                    )
+                                AnimatedContent(
+                                    targetState = sym,
+                                    transitionSpec = {
+                                        (scaleIn(initialScale = 0.4f, animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy)) + fadeIn()) togetherWith fadeOut()
+                                    },
+                                    label = "cellMark"
+                                ) { s ->
+                                    if (s.isNotEmpty()) {
+                                        NeonXoGlyph(symbol = s, modifier = Modifier.size(44.dp))
+                                    }
                                 }
                             }
                         }
@@ -432,19 +568,22 @@ private fun XoBoardGame(
                         start.y + (end.y - start.y) * winLineProgress
                     )
                     val lineColor = if (winner == "O") XoMagenta else XoPrimary
-                    drawLine(lineColor.copy(alpha = 0.35f), start, currentEnd, strokeWidth = 22f, cap = StrokeCap.Round)
+                    drawLine(lineColor.copy(alpha = 0.42f), start, currentEnd, strokeWidth = 24f, cap = StrokeCap.Round)
                     drawLine(Color.White, start, currentEnd, strokeWidth = 7f, cap = StrokeCap.Round)
                 }
             }
         }
 
         Button(
-            onClick = { reset() },
+            onClick = {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                reset()
+            },
             colors = ButtonDefaults.buttonColors(containerColor = XoPrimary, contentColor = XoBackground),
             shape = RoundedCornerShape(16.dp),
             contentPadding = PaddingValues(horizontal = 24.dp, vertical = 12.dp)
         ) {
-            Icon(Icons.Default.Refresh, contentDescription = null)
+            Icon(Icons.Rounded.Refresh, contentDescription = null)
             Spacer(Modifier.width(8.dp))
             Text(if (isArabic) "جولة جديدة" else "New Round", fontWeight = FontWeight.Bold)
         }
@@ -452,12 +591,52 @@ private fun XoBoardGame(
 }
 
 @Composable
-private fun ScorePill(label: String, value: Int, color: Color, modifier: Modifier = Modifier) {
+private fun NeonXoGlyph(symbol: String, modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val pad = size.minDimension * 0.16f
+        val glowStroke = 14f
+        val coreStroke = 6.5f
+        if (symbol == "X") {
+            val tl = Offset(pad, pad)
+            val br = Offset(size.width - pad, size.height - pad)
+            val tr = Offset(size.width - pad, pad)
+            val bl = Offset(pad, size.height - pad)
+            drawLine(XoPrimary.copy(alpha = 0.35f), tl, br, strokeWidth = glowStroke, cap = StrokeCap.Round)
+            drawLine(XoPrimary.copy(alpha = 0.35f), tr, bl, strokeWidth = glowStroke, cap = StrokeCap.Round)
+            drawLine(XoPrimary, tl, br, strokeWidth = coreStroke, cap = StrokeCap.Round)
+            drawLine(XoPrimary, tr, bl, strokeWidth = coreStroke, cap = StrokeCap.Round)
+        } else {
+            val radius = (size.minDimension - pad * 2f) / 2f
+            drawCircle(
+                color = XoMagenta.copy(alpha = 0.35f),
+                radius = radius,
+                style = Stroke(width = glowStroke)
+            )
+            drawCircle(
+                color = XoMagenta,
+                radius = radius,
+                style = Stroke(width = coreStroke)
+            )
+        }
+    }
+}
+
+@Composable
+private fun ScorePill(
+    label: String,
+    value: Int,
+    color: Color,
+    hazeState: HazeState,
+    modifier: Modifier = Modifier
+) {
     Column(
         modifier = modifier
             .clip(RoundedCornerShape(18.dp))
-            .background(XoSurface.copy(alpha = 0.85f))
-            .border(1.dp, color.copy(alpha = 0.28f), RoundedCornerShape(18.dp))
+            .hazeChild(
+                state = hazeState,
+                style = HazeStyle(tint = XoSurface.copy(alpha = 0.72f), blurRadius = 16.dp)
+            )
+            .border(1.dp, color.copy(alpha = 0.30f), RoundedCornerShape(18.dp))
             .padding(vertical = 10.dp, horizontal = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
@@ -470,23 +649,30 @@ private fun ScorePill(label: String, value: Int, color: Color, modifier: Modifie
 private fun RpsGame(
     isArabic: Boolean,
     stats: GameStats,
+    hazeState: HazeState,
     onResult: (String) -> Unit
 ) {
     val choices = listOf("✊", "✋", "✌️")
     val names = if (isArabic) listOf("حجر", "ورقة", "مقص") else listOf("Rock", "Paper", "Scissors")
     var playerPick by remember { mutableStateOf<Int?>(null) }
     var aiPick by remember { mutableStateOf<Int?>(null) }
+    var roundTick by remember { mutableIntStateOf(0) }
+    var lastOutcome by remember { mutableStateOf<String?>(null) }
     var message by remember { mutableStateOf(if (isArabic) "اختر حركتك" else "Pick your move") }
+    val haptic = LocalHapticFeedback.current
 
     fun play(p: Int) {
+        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         val a = (0..2).random()
         playerPick = p
         aiPick = a
+        roundTick++
         val res = when {
             p == a -> "draw"
             (p == 0 && a == 2) || (p == 1 && a == 0) || (p == 2 && a == 1) -> "win"
             else -> "loss"
         }
+        lastOutcome = res
         onResult(res)
         message = when (res) {
             "win" -> if (isArabic) "فزت بالجولة!" else "You Won!"
@@ -495,9 +681,20 @@ private fun RpsGame(
         }
     }
 
+    val arenaBorder by animateColorAsState(
+        targetValue = when (lastOutcome) {
+            "win" -> XoSuccess.copy(alpha = 0.6f)
+            "loss" -> XoMagenta.copy(alpha = 0.6f)
+            "draw" -> XoPrimary.copy(alpha = 0.5f)
+            else -> Color.White.copy(alpha = 0.10f)
+        },
+        label = "arenaBorder"
+    )
+
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .verticalScroll(rememberScrollState())
             .padding(20.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(20.dp)
@@ -509,31 +706,50 @@ private fun RpsGame(
             color = XoPrimary
         )
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            ScorePill(if (isArabic) "فوز" else "Wins", stats.rpsWins, XoSuccess, Modifier.weight(1f))
-            ScorePill(if (isArabic) "تعادل" else "Draws", stats.rpsDraws, XoTextSecondary, Modifier.weight(1f))
-            ScorePill(if (isArabic) "خسارة" else "Losses", stats.rpsLosses, XoMagenta, Modifier.weight(1f))
+            ScorePill(if (isArabic) "فوز" else "Wins", stats.rpsWins, XoSuccess, hazeState, Modifier.weight(1f))
+            ScorePill(if (isArabic) "تعادل" else "Draws", stats.rpsDraws, XoTextSecondary, hazeState, Modifier.weight(1f))
+            ScorePill(if (isArabic) "خسارة" else "Losses", stats.rpsLosses, XoMagenta, hazeState, Modifier.weight(1f))
         }
 
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(22.dp))
-                .background(XoSurface.copy(alpha = 0.8f))
-                .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(22.dp))
-                .padding(vertical = 24.dp),
+                .clip(RoundedCornerShape(24.dp))
+                .hazeChild(
+                    state = hazeState,
+                    style = HazeStyle(tint = XoSurface.copy(alpha = 0.72f), blurRadius = 20.dp)
+                )
+                .border(1.5.dp, arenaBorder, RoundedCornerShape(24.dp))
+                .padding(vertical = 26.dp),
             horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(if (isArabic) "أنت" else "You", color = XoPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                if (playerPick != null) AppleEmoji(choices[playerPick!!], size = 56.dp)
-                else Text("?", fontSize = 42.sp, color = XoTextSecondary)
+                AnimatedContent(
+                    targetState = roundTick to playerPick,
+                    transitionSpec = {
+                        (scaleIn(initialScale = 0.5f, animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy)) + fadeIn()) togetherWith fadeOut()
+                    },
+                    label = "playerMove"
+                ) { (_, pick) ->
+                    if (pick != null) AppleEmoji(choices[pick], size = 58.dp)
+                    else Text("?", fontSize = 42.sp, color = XoTextSecondary)
+                }
             }
             Text("VS", color = XoMagenta, fontWeight = FontWeight.ExtraBold, fontSize = 18.sp)
             Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(if (isArabic) "الذكاء" else "AI", color = XoMagenta, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                if (aiPick != null) AppleEmoji(choices[aiPick!!], size = 56.dp)
-                else Text("?", fontSize = 42.sp, color = XoTextSecondary)
+                AnimatedContent(
+                    targetState = roundTick to aiPick,
+                    transitionSpec = {
+                        (scaleIn(initialScale = 0.5f, animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy)) + fadeIn()) togetherWith fadeOut()
+                    },
+                    label = "aiMove"
+                ) { (_, pick) ->
+                    if (pick != null) AppleEmoji(choices[pick], size = 58.dp)
+                    else Text("?", fontSize = 42.sp, color = XoTextSecondary)
+                }
             }
         }
 
@@ -541,12 +757,20 @@ private fun RpsGame(
 
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             choices.forEachIndexed { idx, emoji ->
+                val selected = playerPick == idx
                 Column(
                     modifier = Modifier
                         .size(96.dp)
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(XoSurface)
-                        .border(1.dp, XoPrimary.copy(alpha = 0.25f), RoundedCornerShape(20.dp))
+                        .clip(RoundedCornerShape(22.dp))
+                        .hazeChild(
+                            state = hazeState,
+                            style = HazeStyle(tint = XoSurface.copy(alpha = 0.78f), blurRadius = 16.dp)
+                        )
+                        .border(
+                            if (selected) 1.5.dp else 1.dp,
+                            if (selected) XoPrimary else XoPrimary.copy(alpha = 0.25f),
+                            RoundedCornerShape(22.dp)
+                        )
                         .clickable { play(idx) },
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center
@@ -564,6 +788,7 @@ private fun RpsGame(
 private fun MemoryGame(
     isArabic: Boolean,
     stats: GameStats,
+    hazeState: HazeState,
     onFinish: (Int) -> Unit
 ) {
     val icons = listOf("🔥", "⚡", "🌙", "💎", "🎯", "🎲", "🚀", "🌟")
@@ -572,6 +797,7 @@ private fun MemoryGame(
     var matched by remember { mutableStateOf<Set<Int>>(emptySet()) }
     var moves by remember { mutableIntStateOf(0) }
     val scope = rememberCoroutineScope()
+    val haptic = LocalHapticFeedback.current
 
     fun reset() {
         cards = (icons + icons).shuffled()
@@ -597,8 +823,8 @@ private fun MemoryGame(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            ScorePill(if (isArabic) "الحركات" else "Moves", moves, XoPrimary, Modifier.weight(1f))
-            ScorePill(if (isArabic) "أفضل رقم" else "Best", stats.memoryBestMoves, XoSuccess, Modifier.weight(1f))
+            ScorePill(if (isArabic) "الحركات" else "Moves", moves, XoPrimary, hazeState, Modifier.weight(1f))
+            ScorePill(if (isArabic) "أفضل رقم" else "Best", stats.memoryBestMoves, XoSuccess, hazeState, Modifier.weight(1f))
         }
 
         LazyVerticalGrid(
@@ -608,28 +834,46 @@ private fun MemoryGame(
             modifier = Modifier.weight(1f, fill = false)
         ) {
             items(cards.size) { idx ->
-                val revealed = idx in flipped || idx in matched
+                val isMatched = idx in matched
+                val revealed = idx in flipped || isMatched
                 val rotation by animateFloatAsState(
                     targetValue = if (revealed) 180f else 0f,
-                    animationSpec = tween(320),
+                    animationSpec = tween(380, easing = FastOutSlowInEasing),
                     label = "flip"
+                )
+                val matchScale by animateFloatAsState(
+                    targetValue = if (isMatched) 1.03f else 1f,
+                    animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
+                    label = "matchScale"
                 )
                 Box(
                     modifier = Modifier
                         .aspectRatio(1f)
+                        .scale(matchScale)
                         .graphicsLayer {
                             rotationY = rotation
                             cameraDistance = 12f * density
                         }
                         .clip(RoundedCornerShape(16.dp))
-                        .background(if (idx in matched) XoSuccess.copy(alpha = 0.22f) else XoSurface)
+                        .background(
+                            when {
+                                isMatched -> XoSuccess.copy(alpha = 0.22f)
+                                rotation > 90f -> XoPrimary.copy(alpha = 0.14f)
+                                else -> XoSurface.copy(alpha = 0.85f)
+                            }
+                        )
                         .border(
                             1.5.dp,
-                            if (revealed) (if (idx in matched) XoSuccess else XoPrimary) else Color.White.copy(alpha = 0.08f),
+                            when {
+                                isMatched -> XoSuccess
+                                revealed -> XoPrimary
+                                else -> Color.White.copy(alpha = 0.10f)
+                            },
                             RoundedCornerShape(16.dp)
                         )
                         .clickable {
                             if (revealed || flipped.size == 2) return@clickable
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             val next = flipped + idx
                             flipped = next
                             if (next.size == 2) {
@@ -638,6 +882,7 @@ private fun MemoryGame(
                                     val m = matched + next[0] + next[1]
                                     matched = m
                                     flipped = emptyList()
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                     if (m.size == cards.size) onFinish(moves)
                                 } else {
                                     scope.launch {
@@ -651,21 +896,24 @@ private fun MemoryGame(
                 ) {
                     if (rotation > 90f) {
                         Box(modifier = Modifier.graphicsLayer { rotationY = 180f }) {
-                            AppleEmoji(cards[idx], size = 32.dp)
+                            AppleEmoji(cards[idx], size = 34.dp)
                         }
                     } else {
-                        Text("?", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = XoTextSecondary)
+                        Text("?", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = XoTextSecondary.copy(alpha = 0.7f))
                     }
                 }
             }
         }
 
         Button(
-            onClick = { reset() },
+            onClick = {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                reset()
+            },
             colors = ButtonDefaults.buttonColors(containerColor = XoPrimary, contentColor = XoBackground),
             shape = RoundedCornerShape(16.dp)
         ) {
-            Icon(Icons.Default.Refresh, contentDescription = null)
+            Icon(Icons.Rounded.Refresh, contentDescription = null)
             Spacer(Modifier.width(8.dp))
             Text(if (isArabic) "إعادة الترتيب" else "Shuffle", fontWeight = FontWeight.Bold)
         }
@@ -677,11 +925,13 @@ private fun SettingsScreen(
     prefs: PreferencesStore,
     isArabic: Boolean,
     stats: GameStats,
+    hazeState: HazeState,
     onLanguageChanged: (String) -> Unit,
     onResetStats: () -> Unit,
     onUnlockSecretChat: () -> Unit
 ) {
     val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     var alertsEnabled by remember { mutableStateOf(prefs.alertsEnabled) }
     var fgEnabled by remember { mutableStateOf(prefs.fgServiceEnabled) }
     var showPinDialog by remember { mutableStateOf(false) }
@@ -702,30 +952,60 @@ private fun SettingsScreen(
         )
 
         // Language Card
-        GlassCard {
+        GlassCard(hazeState = hazeState) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(if (isArabic) "اللغة" else "Language", color = XoTextPrimary, fontWeight = FontWeight.SemiBold)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(Icons.Rounded.Translate, contentDescription = null, tint = XoPrimary, modifier = Modifier.size(20.dp))
+                    Text(if (isArabic) "اللغة" else "Language", color = XoTextPrimary, fontWeight = FontWeight.SemiBold)
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(selected = isArabic, onClick = { onLanguageChanged("ar") }, label = { Text("العربية") })
-                    FilterChip(selected = !isArabic, onClick = { onLanguageChanged("en") }, label = { Text("English") })
+                    FilterChip(
+                        selected = isArabic,
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onLanguageChanged("ar")
+                        },
+                        label = { Text("العربية") }
+                    )
+                    FilterChip(
+                        selected = !isArabic,
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onLanguageChanged("en")
+                        },
+                        label = { Text("English") }
+                    )
                 }
             }
         }
 
         // Game Alerts Card
-        GlassCard {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(if (isArabic) "تنبيهات اللعبة" else "Game Alerts", color = XoPrimary, fontWeight = FontWeight.Bold)
+        GlassCard(hazeState = hazeState) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(Icons.Rounded.Notifications, contentDescription = null, tint = XoPrimary, modifier = Modifier.size(20.dp))
+                    Text(if (isArabic) "تنبيهات اللعبة" else "Game Alerts", color = XoPrimary, fontWeight = FontWeight.Bold)
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(if (isArabic) "تفعيل تنبيهات الخلفية" else "Background alerts", color = XoTextPrimary, modifier = Modifier.weight(1f))
+                    Text(
+                        if (isArabic) "تفعيل تنبيهات الخلفية" else "Background alerts",
+                        color = XoTextPrimary,
+                        modifier = Modifier.weight(1f).padding(end = 8.dp)
+                    )
                     Switch(
                         checked = alertsEnabled,
                         onCheckedChange = {
@@ -766,38 +1046,72 @@ private fun SettingsScreen(
             }
         }
 
-        // Clean RTL/LTR Aligned Statistics Card
-        GlassCard {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        // 100% RTL/LTR Consistent Statistics Card
+        GlassCard(hazeState = hazeState) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(if (isArabic) "الإحصائيات" else "Statistics", color = XoPrimary, fontWeight = FontWeight.Bold)
-                    TextButton(onClick = onResetStats, contentPadding = PaddingValues(horizontal = 8.dp)) {
-                        Text(if (isArabic) "تصفير" else "Reset", color = XoDanger, fontSize = 12.sp)
+                    Text(
+                        text = if (isArabic) "الإحصائيات" else "Statistics",
+                        color = XoPrimary,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 16.sp
+                    )
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(XoDanger.copy(alpha = 0.14f))
+                            .border(1.dp, XoDanger.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onResetStats()
+                            }
+                            .padding(horizontal = 12.dp, vertical = 5.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = if (isArabic) "تصفير" else "Reset",
+                            color = XoDanger,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
                     }
                 }
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    StatGridBox(if (isArabic) "XO فوز" else "XO Wins", stats.xoWins.toString(), XoPrimary, Modifier.weight(1f))
-                    StatGridBox(if (isArabic) "XO تعادل" else "XO Draws", stats.xoDraws.toString(), XoTextSecondary, Modifier.weight(1f))
-                    StatGridBox(if (isArabic) "XO خسارة" else "XO Loss", stats.xoLosses.toString(), XoMagenta, Modifier.weight(1f))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(IntrinsicSize.Max),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    StatGridBox(if (isArabic) "فوز XO" else "XO Wins", stats.xoWins.toString(), XoPrimary, Modifier.weight(1f).fillMaxHeight())
+                    StatGridBox(if (isArabic) "تعادل XO" else "XO Draws", stats.xoDraws.toString(), XoTextSecondary, Modifier.weight(1f).fillMaxHeight())
+                    StatGridBox(if (isArabic) "خسارة XO" else "XO Loss", stats.xoLosses.toString(), XoMagenta, Modifier.weight(1f).fillMaxHeight())
                 }
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    StatGridBox(if (isArabic) "حجر فوز" else "RPS Wins", stats.rpsWins.toString(), XoSuccess, Modifier.weight(1f))
-                    StatGridBox(if (isArabic) "حجر خسارة" else "RPS Loss", stats.rpsLosses.toString(), XoDanger, Modifier.weight(1f))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(IntrinsicSize.Max),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    StatGridBox(if (isArabic) "فوز حجر" else "RPS Wins", stats.rpsWins.toString(), XoSuccess, Modifier.weight(1f).fillMaxHeight())
+                    StatGridBox(if (isArabic) "خسارة حجر" else "RPS Loss", stats.rpsLosses.toString(), XoDanger, Modifier.weight(1f).fillMaxHeight())
                     StatGridBox(
                         if (isArabic) "أفضل ذاكرة" else "Best Mem",
                         if (stats.memoryBestMoves == 0) "-" else stats.memoryBestMoves.toString(),
                         XoSecondary,
-                        Modifier.weight(1f)
+                        Modifier.weight(1f).fillMaxHeight()
                     )
                 }
             }
         }
 
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(4.dp))
 
         // Secret Multi-Room Gate: double-tap "XO v5.0"
         Text(
@@ -811,6 +1125,7 @@ private fun SettingsScreen(
                 .clickable {
                     val now = System.currentTimeMillis()
                     if (now - lastTapTime < 450L) {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                         showPinDialog = true
                         lastTapTime = 0L
                     } else {
@@ -875,13 +1190,16 @@ private fun SettingsScreen(
 }
 
 @Composable
-private fun GlassCard(content: @Composable () -> Unit) {
+private fun GlassCard(hazeState: HazeState, content: @Composable () -> Unit) {
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(20.dp))
-            .background(XoSurface.copy(alpha = 0.85f))
-            .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(20.dp))
+            .clip(RoundedCornerShape(22.dp))
+            .hazeChild(
+                state = hazeState,
+                style = HazeStyle(tint = XoSurface.copy(alpha = 0.74f), blurRadius = 18.dp)
+            )
+            .border(1.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(22.dp))
             .padding(16.dp)
     ) {
         content()
@@ -893,12 +1211,21 @@ private fun StatGridBox(label: String, value: String, color: Color, modifier: Mo
     Column(
         modifier = modifier
             .clip(RoundedCornerShape(14.dp))
-            .background(XoBackground.copy(alpha = 0.7f))
-            .border(1.dp, color.copy(alpha = 0.22f), RoundedCornerShape(14.dp))
-            .padding(vertical = 10.dp, horizontal = 4.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
+            .background(XoBackground.copy(alpha = 0.75f))
+            .border(1.dp, color.copy(alpha = 0.25f), RoundedCornerShape(14.dp))
+            .padding(vertical = 10.dp, horizontal = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
     ) {
         Text(value, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold, color = color, maxLines = 1)
-        Text(label, fontSize = 11.sp, color = XoTextSecondary, maxLines = 1, textAlign = TextAlign.Center)
+        Spacer(Modifier.height(2.dp))
+        Text(
+            text = label,
+            fontSize = 11.sp,
+            color = XoTextSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center
+        )
     }
 }
