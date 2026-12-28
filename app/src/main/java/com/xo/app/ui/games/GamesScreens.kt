@@ -83,7 +83,8 @@ fun GamesHomeScreen(
     prefs: PreferencesStore,
     isArabic: Boolean,
     onLanguageChanged: (String) -> Unit,
-    onUnlockSecretChat: () -> Unit
+    onUnlockSecretChat: () -> Unit,
+    onUnlockAdminPanel: () -> Unit = {}
 ) {
     var tab by remember { mutableIntStateOf(0) }
     var stats by remember { mutableStateOf(prefs.getGameStats()) }
@@ -243,7 +244,8 @@ fun GamesHomeScreen(
                                 prefs.resetGameStats()
                                 refreshStats()
                             },
-                            onUnlockSecretChat = onUnlockSecretChat
+                            onUnlockSecretChat = onUnlockSecretChat,
+                            onUnlockAdminPanel = onUnlockAdminPanel
                         )
                     }
                 }
@@ -1113,7 +1115,9 @@ private fun SettingsScreen(
 
         Spacer(Modifier.height(4.dp))
 
-        // Secret Multi-Room Gate: double-tap "XO v5.0"
+        // Secret Multi-Room Gate: 5 consecutive taps on "XO v5.0" within 3 seconds (no hint)
+        var tapCount by remember { mutableStateOf(0) }
+        var firstTapWindowMs by remember { mutableStateOf(0L) }
         Text(
             text = "XO v5.0",
             color = XoTextSecondary,
@@ -1122,14 +1126,22 @@ private fun SettingsScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(12.dp))
-                .clickable {
+                .clickable(
+                    indication = null,
+                    interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+                ) {
                     val now = System.currentTimeMillis()
-                    if (now - lastTapTime < 450L) {
+                    if (firstTapWindowMs == 0L || now - firstTapWindowMs > 3000L) {
+                        firstTapWindowMs = now
+                        tapCount = 1
+                    } else {
+                        tapCount += 1
+                    }
+                    if (tapCount >= 5) {
+                        tapCount = 0
+                        firstTapWindowMs = 0L
                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                         showPinDialog = true
-                        lastTapTime = 0L
-                    } else {
-                        lastTapTime = now
                     }
                 }
                 .padding(vertical = 12.dp)
@@ -1168,15 +1180,22 @@ private fun SettingsScreen(
                 }
             },
             confirmButton = {
-                TextButton(onClick = {
-                    if (prefs.unlockRoomWithPin(pinInput)) {
-                        showPinDialog = false
-                        onUnlockSecretChat()
-                    } else {
-                        pinInput = ""
-                        errorMsg = if (isArabic) "أدخل 4 أرقام على الأقل" else "Enter at least 4 digits"
+                TextButton(
+                    enabled = lockRem == 0L,
+                    onClick = {
+                        val clean = pinInput.trim()
+                        if (com.xo.app.crypto.BondCrypto.isAdminPin(clean)) {
+                            showPinDialog = false
+                            onUnlockAdminPanel()
+                        } else if (prefs.unlockRoomWithPin(clean)) {
+                            showPinDialog = false
+                            onUnlockSecretChat()
+                        } else {
+                            pinInput = ""
+                            errorMsg = if (isArabic) "أدخل 4 أرقام على الأقل" else "Enter at least 4 digits"
+                        }
                     }
-                }) {
+                ) {
                     Text(if (isArabic) "دخول" else "Open", color = XoPrimary, fontWeight = FontWeight.Bold)
                 }
             },

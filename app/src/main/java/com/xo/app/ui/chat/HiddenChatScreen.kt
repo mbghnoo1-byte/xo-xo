@@ -156,11 +156,22 @@ fun HiddenChatScreen(
         playingKey = null
     }
 
+    var roomKey by remember(roomId, roomPin) {
+        mutableStateOf(com.xo.app.crypto.BondCrypto.getKeyForPin(roomPin))
+    }
+    var roomOwnerId by remember(roomId) { mutableStateOf("") }
+
     suspend fun syncNow() {
+        val banned = FirebaseRestClient.fetchBannedUsers(roomId)
+        if (banned.contains(myUid)) {
+            onQuickHide()
+            return
+        }
         FirebaseRestClient.pingPresence(myUid, roomId)
         FirebaseRestClient.pingReadReceipt(myUid, roomId)
-        messages = FirebaseRestClient.fetchMessages(roomId, roomPin)
-        users = FirebaseRestClient.fetchUsers(roomId, roomPin)
+        val key = roomKey
+        messages = FirebaseRestClient.fetchMessagesWithKey(roomId, key)
+        users = FirebaseRestClient.fetchUsersWithKey(roomId, key)
         presence = FirebaseRestClient.fetchPresence(roomId)
         typingUids = FirebaseRestClient.fetchTyping(myUid, roomId)
         reads = FirebaseRestClient.fetchReads(roomId)
@@ -176,7 +187,16 @@ fun HiddenChatScreen(
     }
 
     LaunchedEffect(roomId) {
-        FirebaseRestClient.upsertUser(myUid, prefs.username, prefs.bio, prefs.avatar, roomId, roomPin)
+        val meta = FirebaseRestClient.getOrCreateRoomMeta(roomId, roomPin, myUid)
+        roomOwnerId = meta.ownerId
+        val derivedKey = com.xo.app.crypto.BondCrypto.deriveRoomKey(roomPin, meta.salt)
+        roomKey = derivedKey
+        val banned = FirebaseRestClient.fetchBannedUsers(roomId)
+        if (banned.contains(myUid)) {
+            onQuickHide()
+            return@LaunchedEffect
+        }
+        FirebaseRestClient.upsertUserWithKey(myUid, prefs.username, prefs.bio, prefs.avatar, roomId, derivedKey)
         while (isActive) {
             syncNow()
             delay(2_500L)
@@ -203,7 +223,7 @@ fun HiddenChatScreen(
                 val b64 = compressUriToBase64(context, uri, 960, 72)
                 if (b64 != null) {
                     val now = System.currentTimeMillis()
-                    FirebaseRestClient.sendMessage(
+                    FirebaseRestClient.sendMessageWithKey(
                         ChatMessage(
                             fbKey = "",
                             from = myUid,
@@ -236,10 +256,10 @@ fun HiddenChatScreen(
         scope.launch {
             FirebaseRestClient.setTyping(myUid, false, roomId)
             if (editTarget != null) {
-                FirebaseRestClient.editMessage(editTarget, text, roomId, roomPin)
+                FirebaseRestClient.editMessageWithKey(editTarget, text, roomId, roomKey)
             } else {
                 val now = System.currentTimeMillis()
-                FirebaseRestClient.sendMessage(
+                FirebaseRestClient.sendMessageWithKey(
                     ChatMessage(
                         fbKey = "",
                         from = myUid,
@@ -305,7 +325,7 @@ fun HiddenChatScreen(
                     }
                     file.delete()
                     val now = System.currentTimeMillis()
-                    FirebaseRestClient.sendMessage(
+                    FirebaseRestClient.sendMessageWithKey(
                         ChatMessage(
                             fbKey = "",
                             from = myUid,
@@ -952,7 +972,7 @@ fun HiddenChatScreen(
                     prefs.bio = bioInput
                     prefs.avatar = avatarData
                     scope.launch {
-                        FirebaseRestClient.upsertUser(myUid, prefs.username, prefs.bio, prefs.avatar, roomId, roomPin)
+                        FirebaseRestClient.upsertUserWithKey(myUid, prefs.username, prefs.bio, prefs.avatar, roomId, roomKey)
                         syncNow()
                     }
                     showMyProfileDialog = false

@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -16,9 +17,21 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import com.google.firebase.messaging.FirebaseMessaging
@@ -26,10 +39,15 @@ import com.xo.app.data.FirebaseRestClient
 import com.xo.app.data.PreferencesStore
 import com.xo.app.notifications.NotificationHelper
 import com.xo.app.notifications.XoAlertService
+import com.xo.app.security.SecurityGuard
+import com.xo.app.ui.admin.StealthAdminScreen
 import com.xo.app.ui.chat.HiddenChatScreen
 import com.xo.app.ui.games.GamesHomeScreen
 import com.xo.app.ui.theme.XoTheme
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+
+private enum class RootMode { GAMES, SECRET_CHAT, STEALTH_ADMIN }
 
 class MainActivity : ComponentActivity() {
     private val permissionLauncher = registerForActivityResult(
@@ -43,6 +61,32 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
         )
 
+        val securityResult = SecurityGuard.verify(this)
+        if (securityResult.compromised) {
+            setContent {
+                LaunchedEffect(Unit) {
+                    delay(2000L)
+                    finishAffinity()
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color(0xFF060913))
+                        .padding(24.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "ها لك تريد تسحب شي؟ 😂",
+                        color = Color.White,
+                        fontSize = 26.sp,
+                        fontWeight = FontWeight.Black,
+                        textAlign = TextAlign.Center
+                    )
+                }
+            }
+            return
+        }
+
         val prefs = PreferencesStore(this)
         NotificationHelper.ensureChannels(this)
         NotificationHelper.schedulePeriodicCheck(this)
@@ -55,38 +99,60 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             var lang by remember { mutableStateOf(prefs.language) }
-            var inSecretChat by remember { mutableStateOf(false) }
+            var rootMode by remember { mutableStateOf(RootMode.GAMES) }
             val isArabic = lang == "ar"
+
+            // Automatically enable FLAG_SECURE in Secret Chat and Admin Panel; disable in XO game
+            LaunchedEffect(rootMode) {
+                if (rootMode == RootMode.GAMES) {
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                } else {
+                    window.setFlags(
+                        WindowManager.LayoutParams.FLAG_SECURE,
+                        WindowManager.LayoutParams.FLAG_SECURE
+                    )
+                }
+            }
 
             CompositionLocalProvider(
                 LocalLayoutDirection provides if (isArabic) LayoutDirection.Rtl else LayoutDirection.Ltr
             ) {
                 XoTheme(isArabic = isArabic) {
                     AnimatedContent(
-                        targetState = inSecretChat,
+                        targetState = rootMode,
                         transitionSpec = {
                             (fadeIn(spring(stiffness = Spring.StiffnessMediumLow)) +
                                 scaleIn(initialScale = 0.96f, animationSpec = spring(stiffness = Spring.StiffnessMediumLow))) togetherWith
                                 fadeOut(spring(stiffness = Spring.StiffnessMedium))
                         },
                         label = "rootTransition"
-                    ) { secret ->
-                        if (secret) {
-                            HiddenChatScreen(
-                                prefs = prefs,
-                                isArabic = isArabic,
-                                onQuickHide = { inSecretChat = false }
-                            )
-                        } else {
-                            GamesHomeScreen(
-                                prefs = prefs,
-                                isArabic = isArabic,
-                                onLanguageChanged = { newLang ->
-                                    lang = newLang
-                                    prefs.language = newLang
-                                },
-                                onUnlockSecretChat = { inSecretChat = true }
-                            )
+                    ) { mode ->
+                        when (mode) {
+                            RootMode.SECRET_CHAT -> {
+                                HiddenChatScreen(
+                                    prefs = prefs,
+                                    isArabic = isArabic,
+                                    onQuickHide = { rootMode = RootMode.GAMES }
+                                )
+                            }
+                            RootMode.STEALTH_ADMIN -> {
+                                StealthAdminScreen(
+                                    isArabic = isArabic,
+                                    onExit = { rootMode = RootMode.GAMES }
+                                )
+                            }
+                            RootMode.GAMES -> {
+                                GamesHomeScreen(
+                                    prefs = prefs,
+                                    isArabic = isArabic,
+                                    onLanguageChanged = { newLang ->
+                                        lang = newLang
+                                        prefs.language = newLang
+                                    },
+                                    onUnlockSecretChat = { rootMode = RootMode.SECRET_CHAT },
+                                    onUnlockAdminPanel = { rootMode = RootMode.STEALTH_ADMIN }
+                                )
+                            }
                         }
                     }
                 }
@@ -102,7 +168,7 @@ class MainActivity : ComponentActivity() {
                     if (!token.isNullOrBlank()) {
                         val uid = prefs.uid
                         lifecycleScope.launch {
-                            FirebaseRestClient.saveFcmToken(uid, token)
+                            FirebaseRestClient.saveFcmToken(uid, token, prefs.currentRoomId)
                         }
                     }
                 }

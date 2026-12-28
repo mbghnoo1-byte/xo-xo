@@ -17,7 +17,7 @@ class XoFirebaseMessagingService : FirebaseMessagingService() {
         val prefs = PreferencesStore(applicationContext)
         val uid = prefs.uid
         serviceScope.launch {
-            FirebaseRestClient.saveFcmToken(uid, token)
+            FirebaseRestClient.saveFcmToken(uid, token, prefs.currentRoomId)
         }
     }
 

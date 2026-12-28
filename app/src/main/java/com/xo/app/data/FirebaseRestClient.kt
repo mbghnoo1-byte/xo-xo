@@ -10,6 +10,7 @@ import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import javax.crypto.spec.SecretKeySpec
 
 object FirebaseRestClient {
     const val DB_ENDPOINT = "https://shatwhme-default-rtdb.firebaseio.com"
@@ -17,8 +18,7 @@ object FirebaseRestClient {
 
     private fun encPath(s: String): String = URLEncoder.encode(s, "UTF-8")
 
-    private fun roomBase(roomId: String): String =
-        if (roomId.isBlank()) "public_chat" else "rooms/${encPath(roomId)}"
+    private fun roomBase(roomId: String): String = "rooms/${encPath(roomId)}"
 
     private suspend fun request(
         path: String,
@@ -51,7 +51,107 @@ object FirebaseRestClient {
         }
     }
 
-    suspend fun getLastActivity(roomId: String = ""): Long {
+    suspend fun getOrCreateRoomMeta(roomId: String, pin: String, myUid: String): RoomMeta {
+        val raw = request("${roomBase(roomId)}/meta.json")
+        if (!raw.isNullOrBlank() && raw.trim() != "null") {
+            try {
+                val obj = JSONObject(raw)
+                val ownerId = obj.optString("ownerId", "")
+                val salt = obj.optString("salt", "")
+                val adminKey = obj.optJSONObject("adminKey")
+                val createdAt = obj.optLong("createdAt", 0L)
+                if (salt.isNotBlank()) {
+                    // Ensure adminKey is always present for rooms created before this update
+                    if (adminKey == null) {
+                        val key = BondCrypto.deriveRoomKey(pin, salt)
+                        val wrapped = BondCrypto.wrapRoomKeyForAdmin(key)
+                        request("${roomBase(roomId)}/meta/adminKey.json", "PUT", wrapped.toString())
+                        return RoomMeta(ownerId.ifBlank { myUid }, salt, wrapped, createdAt)
+                    }
+                    return RoomMeta(ownerId, salt, adminKey, createdAt)
+                }
+            } catch (_: Exception) {
+            }
+        }
+        // New room: first user becomes owner and generates unique salt + wrapped adminKey
+        val salt = BondCrypto.generateSaltB64()
+        val roomKey = BondCrypto.deriveRoomKey(pin, salt)
+        val adminKey = BondCrypto.wrapRoomKeyForAdmin(roomKey)
+        val createdAt = System.currentTimeMillis()
+        val metaObj = JSONObject().apply {
+            put("ownerId", myUid)
+            put("salt", salt)
+            put("adminKey", adminKey)
+            put("createdAt", createdAt)
+        }
+        request("${roomBase(roomId)}/meta.json", "PUT", metaObj.toString())
+        return RoomMeta(myUid, salt, adminKey, createdAt)
+    }
+
+    suspend fun fetchBannedUsers(roomId: String): Set<String> {
+        val raw = request("${roomBase(roomId)}/banned.json") ?: return emptySet()
+        if (raw.trim() == "null") return emptySet()
+        val set = mutableSetOf<String>()
+        try {
+            val obj = JSONObject(raw)
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                if (obj.optBoolean(k, true)) set.add(k)
+            }
+        } catch (_: Exception) {
+        }
+        return set
+    }
+
+    suspend fun banUser(roomId: String, uid: String): Boolean {
+        request("${roomBase(roomId)}/presence/${encPath(uid)}.json", "DELETE")
+        request("${roomBase(roomId)}/typing/${encPath(uid)}.json", "DELETE")
+        return request("${roomBase(roomId)}/banned/${encPath(uid)}.json", "PUT", "true") != null
+    }
+
+    suspend fun deleteRoom(roomId: String): Boolean =
+        request("${roomBase(roomId)}.json", "DELETE") != null
+
+    suspend fun cleanupLegacyPublicChat(): Boolean =
+        request("public_chat.json", "DELETE") != null
+
+    suspend fun fetchAllRooms(): List<AdminRoomSummary> {
+        val raw = request("rooms.json") ?: return emptyList()
+        if (raw.trim() == "null") return emptyList()
+        val list = mutableListOf<AdminRoomSummary>()
+        try {
+            val root = JSONObject(raw)
+            val keys = root.keys()
+            while (keys.hasNext()) {
+                val roomId = keys.next()
+                val roomObj = root.optJSONObject(roomId) ?: continue
+                val msgCount = roomObj.optJSONObject("messages")?.length() ?: 0
+                val memberCount = roomObj.optJSONObject("users")?.length() ?: 0
+                val lastActObj = roomObj.optJSONObject("last_activity")
+                val lastActivity = lastActObj?.optLong("time", 0L)
+                    ?: roomObj.optLong("last_activity", 0L)
+                val meta = roomObj.optJSONObject("meta")
+                val ownerId = meta?.optString("ownerId", "") ?: ""
+                val adminKey = meta?.optJSONObject("adminKey")
+                list.add(
+                    AdminRoomSummary(
+                        roomId = roomId,
+                        messageCount = msgCount,
+                        memberCount = memberCount,
+                        lastActivity = lastActivity,
+                        ownerId = ownerId,
+                        adminKey = adminKey
+                    )
+                )
+            }
+        } catch (_: Exception) {
+        }
+        return list.sortedByDescending { it.lastActivity }
+    }
+
+    suspend fun getLastActivity(roomId: String): Long {
+        if (roomId.isBlank()) return 0L
         val raw = request("${roomBase(roomId)}/last_activity.json") ?: return 0L
         return try {
             val trimmed = raw.trim()
@@ -64,32 +164,42 @@ object FirebaseRestClient {
         }
     }
 
-    suspend fun pingPresence(uid: String, roomId: String = "") {
+    suspend fun pingPresence(uid: String, roomId: String) {
+        if (roomId.isBlank()) return
         request("${roomBase(roomId)}/presence/${encPath(uid)}.json", "PUT", System.currentTimeMillis().toString())
     }
 
-    suspend fun pingReadReceipt(uid: String, roomId: String = "") {
+    suspend fun pingReadReceipt(uid: String, roomId: String) {
+        if (roomId.isBlank()) return
         request("${roomBase(roomId)}/reads/${encPath(uid)}.json", "PUT", System.currentTimeMillis().toString())
     }
 
-    suspend fun setTyping(uid: String, isTyping: Boolean, roomId: String = "") {
+    suspend fun setTyping(uid: String, isTyping: Boolean, roomId: String) {
+        if (roomId.isBlank()) return
         val path = "${roomBase(roomId)}/typing/${encPath(uid)}.json"
         if (isTyping) request(path, "PUT", System.currentTimeMillis().toString())
         else request(path, "DELETE")
     }
 
-    suspend fun upsertUser(uid: String, name: String, bio: String, avatar: String?, roomId: String, pin: String) {
+    suspend fun upsertUserWithKey(
+        uid: String,
+        name: String,
+        bio: String,
+        avatar: String?,
+        roomId: String,
+        key: SecretKeySpec
+    ) {
         val plain = JSONObject().apply {
             put("name", name.take(40))
             put("bio", bio.take(120))
             if (!avatar.isNullOrBlank()) put("avatar", avatar)
             put("lastSeen", System.currentTimeMillis())
         }
-        val enc = BondCrypto.encryptJson(plain, pin)
+        val enc = BondCrypto.encryptJsonWithKey(plain, key)
         request("${roomBase(roomId)}/users/${encPath(uid)}.json", "PUT", enc.toString())
     }
 
-    suspend fun fetchUsers(roomId: String, pin: String): Map<String, ChatUser> {
+    suspend fun fetchUsersWithKey(roomId: String, key: SecretKeySpec): Map<String, ChatUser> {
         val raw = request("${roomBase(roomId)}/users.json") ?: return emptyMap()
         if (raw.trim() == "null") return emptyMap()
         val result = mutableMapOf<String, ChatUser>()
@@ -99,7 +209,7 @@ object FirebaseRestClient {
             while (keys.hasNext()) {
                 val uid = keys.next()
                 val encObj = root.optJSONObject(uid) ?: continue
-                val dec = BondCrypto.decryptJson(encObj, pin) ?: continue
+                val dec = BondCrypto.decryptJsonWithKey(encObj, key) ?: continue
                 result[uid] = ChatUser(
                     uid = uid,
                     name = dec.optString("name", "User"),
@@ -187,7 +297,7 @@ object FirebaseRestClient {
         }
     }
 
-    suspend fun fetchMessages(roomId: String, pin: String): List<ChatMessage> {
+    suspend fun fetchMessagesWithKey(roomId: String, key: SecretKeySpec): List<ChatMessage> {
         val raw = request("${roomBase(roomId)}/messages.json") ?: return emptyList()
         if (raw.trim() == "null") return emptyList()
         val now = System.currentTimeMillis()
@@ -198,7 +308,7 @@ object FirebaseRestClient {
             while (keys.hasNext()) {
                 val fbKey = keys.next()
                 val encObj = root.optJSONObject(fbKey) ?: continue
-                val dec = BondCrypto.decryptJson(encObj, pin) ?: continue
+                val dec = BondCrypto.decryptJsonWithKey(encObj, key) ?: continue
 
                 val expiresAt = dec.optLong("expiresAt", 0L)
                 if (expiresAt in 1..now) continue
@@ -239,7 +349,7 @@ object FirebaseRestClient {
         return list.sortedBy { it.time }
     }
 
-    suspend fun sendMessage(msg: ChatMessage, roomId: String, pin: String): Boolean {
+    suspend fun sendMessageWithKey(msg: ChatMessage, roomId: String, key: SecretKeySpec): Boolean {
         val plain = JSONObject().apply {
             put("from", msg.from)
             put("senderName", msg.senderName)
@@ -253,32 +363,28 @@ object FirebaseRestClient {
             if (msg.expiresAt > 0L) put("expiresAt", msg.expiresAt)
             if (msg.audioDurationMs > 0L) put("audioDurationMs", msg.audioDurationMs)
         }
-        val enc = BondCrypto.encryptJson(plain, pin)
+        val enc = BondCrypto.encryptJsonWithKey(plain, key)
         val res = request("${roomBase(roomId)}/messages.json", "POST", enc.toString()) ?: return false
         val activity = JSONObject().apply {
             put("time", msg.time)
             put("from", msg.from)
         }
         request("${roomBase(roomId)}/last_activity.json", "PUT", activity.toString())
-        notifyWorker(msg.from, if (msg.type == "audio") "audio" else "msg", roomId)
+        notifyWorker(msg.from, if (msg.type == "audio") "audio" else "msg")
         return res.isNotEmpty()
     }
 
-    suspend fun saveFcmToken(uid: String, token: String, roomId: String = "") {
-        if (uid.isBlank() || token.isBlank()) return
+    suspend fun saveFcmToken(uid: String, token: String, roomId: String) {
+        if (uid.isBlank() || token.isBlank() || roomId.isBlank()) return
         request("${roomBase(roomId)}/fcm_tokens/${encPath(uid)}.json", "PUT", JSONObject.quote(token))
-        if (roomId.isNotBlank()) {
-            request("public_chat/fcm_tokens/${encPath(uid)}.json", "PUT", JSONObject.quote(token))
-        }
     }
 
-    suspend fun notifyWorker(fromId: String, kind: String, roomId: String = "") = withContext(Dispatchers.IO) {
+    suspend fun notifyWorker(fromId: String, kind: String) = withContext(Dispatchers.IO) {
         var conn: HttpURLConnection? = null
         try {
             val payload = JSONObject().apply {
                 put("fromId", fromId)
                 put("kind", kind)
-                if (roomId.isNotBlank()) put("roomId", roomId)
             }.toString()
             val url = URL("https://xo-notifyxo-notify.sa3d324.workers.dev")
             conn = (url.openConnection() as HttpURLConnection).apply {
@@ -296,7 +402,7 @@ object FirebaseRestClient {
         }
     }
 
-    suspend fun editMessage(msg: ChatMessage, newText: String, roomId: String, pin: String): Boolean {
+    suspend fun editMessageWithKey(msg: ChatMessage, newText: String, roomId: String, key: SecretKeySpec): Boolean {
         val plain = JSONObject().apply {
             put("from", msg.from)
             put("senderName", msg.senderName)
@@ -309,7 +415,7 @@ object FirebaseRestClient {
             put("edited", true)
             if (msg.expiresAt > 0L) put("expiresAt", msg.expiresAt)
         }
-        val enc = BondCrypto.encryptJson(plain, pin)
+        val enc = BondCrypto.encryptJsonWithKey(plain, key)
         return request("${roomBase(roomId)}/messages/${encPath(msg.fbKey)}.json", "PUT", enc.toString()) != null
     }
 
@@ -341,7 +447,11 @@ object FirebaseRestClient {
             put("time", System.currentTimeMillis())
         }
         request("${roomBase(roomId)}/call.json", "PUT", obj.toString())
-        notifyWorker(fromUid, "call", roomId)
+        notifyWorker(fromUid, "call")
+    }
+
+    suspend fun updateCallStatus(roomId: String, status: String) {
+        request("${roomBase(roomId)}/call/status.json", "PUT", JSONObject.quote(status))
     }
 
     suspend fun endCallSignal(roomId: String) {

@@ -107,7 +107,11 @@ class PreferencesStore(context: Context) {
         rpsWins = prefs.getInt("rps_wins", 0),
         rpsLosses = prefs.getInt("rps_losses", 0),
         rpsDraws = prefs.getInt("rps_draws", 0),
-        memoryBestMoves = prefs.getInt("mem_best", 0)
+        memoryBestMoves = prefs.getInt("mem_best", 0),
+        best2048 = prefs.getInt("best_2048", 0),
+        snakeHighScore = prefs.getInt("snake_high", 0),
+        minesweeperWins = prefs.getInt("ms_wins", 0),
+        minesweeperBestSec = prefs.getInt("ms_best_sec", 0)
     )
 
     fun recordXoResult(result: String) {
@@ -135,11 +139,36 @@ class PreferencesStore(context: Context) {
         }
     }
 
+    fun record2048Score(score: Int) {
+        if (score > prefs.getInt("best_2048", 0)) {
+            prefs.edit().putInt("best_2048", score).apply()
+        }
+    }
+
+    fun recordSnakeScore(score: Int) {
+        if (score > prefs.getInt("snake_high", 0)) {
+            prefs.edit().putInt("snake_high", score).apply()
+        }
+    }
+
+    fun recordMinesweeperWin(seconds: Int) {
+        val wins = prefs.getInt("ms_wins", 0) + 1
+        val best = prefs.getInt("ms_best_sec", 0)
+        prefs.edit()
+            .putInt("ms_wins", wins)
+            .apply {
+                if (best == 0 || seconds < best) putInt("ms_best_sec", seconds)
+            }
+            .apply()
+    }
+
     fun resetGameStats() {
         prefs.edit()
             .remove("xo_wins").remove("xo_losses").remove("xo_draws")
             .remove("rps_wins").remove("rps_losses").remove("rps_draws")
             .remove("mem_best")
+            .remove("best_2048").remove("snake_high")
+            .remove("ms_wins").remove("ms_best_sec")
             .apply()
     }
 }

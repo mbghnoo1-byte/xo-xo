@@ -1,6 +1,7 @@
 package com.xo.app.data
 
 import androidx.compose.ui.graphics.Color
+import org.json.JSONObject
 
 data class ChatMessage(
     val fbKey: String,
@@ -32,6 +33,22 @@ data class PinnedMessage(
     val from: String = ""
 )
 
+data class RoomMeta(
+    val ownerId: String = "",
+    val salt: String = "",
+    val adminKey: JSONObject? = null,
+    val createdAt: Long = 0L
+)
+
+data class AdminRoomSummary(
+    val roomId: String,
+    val messageCount: Int = 0,
+    val memberCount: Int = 0,
+    val lastActivity: Long = 0L,
+    val ownerId: String = "",
+    val adminKey: JSONObject? = null
+)
+
 data class GameStats(
     val xoWins: Int = 0,
     val xoLosses: Int = 0,
@@ -39,7 +56,11 @@ data class GameStats(
     val rpsWins: Int = 0,
     val rpsLosses: Int = 0,
     val rpsDraws: Int = 0,
-    val memoryBestMoves: Int = 0
+    val memoryBestMoves: Int = 0,
+    val best2048: Int = 0,
+    val snakeHighScore: Int = 0,
+    val minesweeperWins: Int = 0,
+    val minesweeperBestSec: Int = 0
 )
 
 enum class ChatThemePalette(
