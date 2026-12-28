@@ -84,5 +84,8 @@ dependencies {
     implementation(platform("com.google.firebase:firebase-bom:33.1.2"))
     implementation("com.google.firebase:firebase-messaging-ktx")
 
+    // Real WebRTC Audio Calling
+    implementation("io.getstream:stream-webrtc-android:1.3.10")
+
     debugImplementation("androidx.compose.ui:ui-tooling")
 }

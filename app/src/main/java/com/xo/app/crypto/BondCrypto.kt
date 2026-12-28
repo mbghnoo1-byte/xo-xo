@@ -122,19 +122,32 @@ object BondCrypto {
         }
     }
 
+    @Volatile
+    var lastDecryptError: String? = null
+        private set
+
     fun decryptJsonWithKey(encrypted: JSONObject?, key: SecretKeySpec): JSONObject? {
-        if (encrypted == null) return null
+        if (encrypted == null) {
+            lastDecryptError = "Encrypted payload is null"
+            return null
+        }
         return try {
             val ivB64 = encrypted.optString("iv", "")
             val ctB64 = encrypted.optString("ct", "")
-            if (ivB64.isEmpty() || ctB64.isEmpty()) return null
+            if (ivB64.isEmpty() || ctB64.isEmpty()) {
+                lastDecryptError = "Missing iv or ct"
+                return null
+            }
             val iv = Base64.decode(ivB64, Base64.DEFAULT)
             val ct = Base64.decode(ctB64, Base64.DEFAULT)
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
             val plain = cipher.doFinal(ct)
-            JSONObject(String(plain, Charsets.UTF_8))
-        } catch (_: Exception) {
+            val obj = JSONObject(String(plain, Charsets.UTF_8))
+            lastDecryptError = null
+            obj
+        } catch (e: Exception) {
+            lastDecryptError = "${e.javaClass.simpleName}: ${e.localizedMessage ?: "Decrypt failed"}"
             null
         }
     }

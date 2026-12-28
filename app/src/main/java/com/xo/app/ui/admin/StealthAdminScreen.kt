@@ -1,6 +1,7 @@
 package com.xo.app.ui.admin
 
 import android.content.Intent
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -107,6 +108,14 @@ fun StealthAdminScreen(
     }
 
     LaunchedEffect(Unit) { loadRooms() }
+
+    BackHandler {
+        if (selectedRoom != null) {
+            selectedRoom = null
+        } else {
+            onExit()
+        }
+    }
 
     val filteredRooms = remember(rooms, searchQuery) {
         val q = searchQuery.trim().lowercase()

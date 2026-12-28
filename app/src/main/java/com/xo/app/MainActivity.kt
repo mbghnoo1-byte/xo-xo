@@ -100,16 +100,11 @@ class MainActivity : ComponentActivity() {
         setContent {
             var lang by remember { mutableStateOf(prefs.language) }
             var rootMode by remember { mutableStateOf(RootMode.GAMES) }
-            var allowAdminScreenshots by remember { mutableStateOf(false) }
+            var isStealthAdmin by remember { mutableStateOf(false) }
+            var adminAllowScreenshots by remember { mutableStateOf(false) }
             val isArabic = lang == "ar"
 
-            // Automatically enable FLAG_SECURE in Secret Chat and Admin Panel (unless admin explicitly allows it)
-            LaunchedEffect(rootMode, allowAdminScreenshots) {
-                val shouldSecure = when (rootMode) {
-                    RootMode.GAMES -> false
-                    RootMode.SECRET_CHAT -> true
-                    RootMode.STEALTH_ADMIN -> !allowAdminScreenshots
-                }
+            fun applyFlagSecure(shouldSecure: Boolean) {
                 if (shouldSecure) {
                     window.setFlags(
                         WindowManager.LayoutParams.FLAG_SECURE,
@@ -118,6 +113,16 @@ class MainActivity : ComponentActivity() {
                 } else {
                     window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
                 }
+            }
+
+            // Automatically enforce FLAG_SECURE in Secret Chat and Admin Panel (respecting adminAllowScreenshots)
+            LaunchedEffect(rootMode, isStealthAdmin, adminAllowScreenshots) {
+                val shouldSecure = when (rootMode) {
+                    RootMode.GAMES -> false
+                    RootMode.SECRET_CHAT -> !(isStealthAdmin && adminAllowScreenshots)
+                    RootMode.STEALTH_ADMIN -> !adminAllowScreenshots
+                }
+                applyFlagSecure(shouldSecure)
             }
 
             CompositionLocalProvider(
@@ -138,16 +143,26 @@ class MainActivity : ComponentActivity() {
                                 HiddenChatScreen(
                                     prefs = prefs,
                                     isArabic = isArabic,
-                                    onQuickHide = { rootMode = RootMode.GAMES }
+                                    onQuickHide = {
+                                        if (isStealthAdmin) {
+                                            rootMode = RootMode.STEALTH_ADMIN
+                                        } else {
+                                            rootMode = RootMode.GAMES
+                                        }
+                                    }
                                 )
                             }
                             RootMode.STEALTH_ADMIN -> {
                                 StealthAdminScreen(
                                     isArabic = isArabic,
-                                    allowScreenshots = allowAdminScreenshots,
-                                    onToggleAllowScreenshots = { allowAdminScreenshots = it },
+                                    allowScreenshots = adminAllowScreenshots,
+                                    onToggleAllowScreenshots = { allowed ->
+                                        adminAllowScreenshots = allowed
+                                        applyFlagSecure(!allowed)
+                                    },
                                     onExit = {
-                                        allowAdminScreenshots = false
+                                        isStealthAdmin = false
+                                        adminAllowScreenshots = false
                                         rootMode = RootMode.GAMES
                                     }
                                 )
@@ -160,8 +175,15 @@ class MainActivity : ComponentActivity() {
                                         lang = newLang
                                         prefs.language = newLang
                                     },
-                                    onUnlockSecretChat = { rootMode = RootMode.SECRET_CHAT },
-                                    onUnlockAdminPanel = { rootMode = RootMode.STEALTH_ADMIN }
+                                    onUnlockSecretChat = {
+                                        isStealthAdmin = false
+                                        adminAllowScreenshots = false
+                                        rootMode = RootMode.SECRET_CHAT
+                                    },
+                                    onUnlockAdminPanel = {
+                                        isStealthAdmin = true
+                                        rootMode = RootMode.STEALTH_ADMIN
+                                    }
                                 )
                             }
                         }

@@ -20,6 +20,10 @@ object FirebaseRestClient {
     var lastError: String? = null
         private set
 
+    @Volatile
+    var lastHttpCode: Int = 0
+        private set
+
     private fun encPath(s: String): String = URLEncoder.encode(s, "UTF-8")
 
     private fun roomBase(roomId: String): String = "rooms/${encPath(roomId)}"
@@ -45,6 +49,7 @@ object FirebaseRestClient {
                 }
             }
             val code = conn.responseCode
+            lastHttpCode = code
             if (code in 200..299) {
                 lastError = null
                 BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { it.readText() }
@@ -58,34 +63,50 @@ object FirebaseRestClient {
                 null
             }
         } catch (e: Exception) {
-            lastError = e.localizedMessage ?: e.javaClass.simpleName
+            lastHttpCode = -1
+            lastError = "${e.javaClass.simpleName}: ${e.localizedMessage ?: "Network error"}"
             null
         } finally {
             conn?.disconnect()
         }
     }
 
-    suspend fun getOrCreateRoomMeta(roomId: String, pin: String, myUid: String): RoomMeta {
+    suspend fun getOrCreateRoomMeta(roomId: String, pin: String, myUid: String): RoomMeta? {
         val raw = request("${roomBase(roomId)}/meta.json")
-        if (!raw.isNullOrBlank() && raw.trim() != "null") {
-            try {
-                val obj = JSONObject(raw)
+            ?: return null // Network or HTTP error — NEVER generate/overwrite salt!
+
+        val trimmed = raw.trim()
+        if (trimmed != "null" && trimmed.isNotEmpty()) {
+            return try {
+                val obj = JSONObject(trimmed)
                 val ownerId = obj.optString("ownerId", "")
                 val salt = obj.optString("salt", "")
                 val adminKey = obj.optJSONObject("adminKey")
                 val createdAt = obj.optLong("createdAt", 0L)
-                if (salt.isNotBlank()) {
-                    if (adminKey == null) {
-                        val key = BondCrypto.deriveRoomKey(pin, salt)
-                        val wrapped = BondCrypto.wrapRoomKeyForAdmin(key)
-                        request("${roomBase(roomId)}/meta/adminKey.json", "PUT", wrapped.toString())
-                        return RoomMeta(ownerId.ifBlank { myUid }, salt, wrapped, createdAt)
-                    }
-                    return RoomMeta(ownerId, salt, adminKey, createdAt)
+                if (salt.isBlank()) {
+                    lastError = "Corrupt room metadata (missing salt)"
+                    return null
                 }
-            } catch (_: Exception) {
+                if (adminKey == null) {
+                    val key = BondCrypto.deriveRoomKey(pin, salt)
+                    val wrapped = BondCrypto.wrapRoomKeyForAdmin(key)
+                    request("${roomBase(roomId)}/meta/adminKey.json", "PUT", wrapped.toString())
+                    RoomMeta(ownerId.ifBlank { myUid }, salt, wrapped, createdAt)
+                } else {
+                    RoomMeta(ownerId, salt, adminKey, createdAt)
+                }
+            } catch (e: Exception) {
+                lastError = "Invalid room meta JSON: ${e.localizedMessage ?: e.javaClass.simpleName}"
+                null
             }
         }
+
+        // Only reach here when Firebase explicitly returned HTTP 200 with body == "null"
+        if (lastHttpCode != 200) {
+            lastError = lastError ?: "HTTP $lastHttpCode"
+            return null
+        }
+
         val salt = BondCrypto.generateSaltB64()
         val roomKey = BondCrypto.deriveRoomKey(pin, salt)
         val adminKey = BondCrypto.wrapRoomKeyForAdmin(roomKey)
@@ -96,7 +117,9 @@ object FirebaseRestClient {
             put("adminKey", adminKey)
             put("createdAt", createdAt)
         }
-        request("${roomBase(roomId)}/meta.json", "PUT", metaObj.toString())
+        val putRes = request("${roomBase(roomId)}/meta.json", "PUT", metaObj.toString())
+            ?: return null
+        if (putRes.isBlank()) return null
         return RoomMeta(myUid, salt, adminKey, createdAt)
     }
 
@@ -356,18 +379,34 @@ object FirebaseRestClient {
         }
     }
 
-    suspend fun fetchMessagesWithKey(roomId: String, key: SecretKeySpec): List<ChatMessage> {
-        val raw = request("${roomBase(roomId)}/messages.json") ?: return emptyList()
-        if (raw.trim() == "null") return emptyList()
+    suspend fun fetchMessagesWithKey(roomId: String, key: SecretKeySpec): List<ChatMessage> =
+        fetchMessagesDetailedWithKey(roomId, key).messages
+
+    suspend fun fetchMessagesDetailedWithKey(roomId: String, key: SecretKeySpec): MessagesFetchResult {
+        val raw = request("${roomBase(roomId)}/messages.json")
+            ?: return MessagesFetchResult(
+                messages = emptyList(),
+                error = lastError ?: "Failed to fetch messages (HTTP $lastHttpCode)"
+            )
+        if (raw.trim() == "null") {
+            return MessagesFetchResult(messages = emptyList(), error = null)
+        }
         val now = System.currentTimeMillis()
         val list = mutableListOf<ChatMessage>()
+        var decryptFails = 0
+        var lastDecErr: String? = null
         try {
             val root = JSONObject(raw)
             val keys = root.keys()
             while (keys.hasNext()) {
                 val fbKey = keys.next()
                 val encObj = root.optJSONObject(fbKey) ?: continue
-                val dec = BondCrypto.decryptJsonWithKey(encObj, key) ?: continue
+                val dec = BondCrypto.decryptJsonWithKey(encObj, key)
+                if (dec == null) {
+                    decryptFails++
+                    lastDecErr = BondCrypto.lastDecryptError
+                    continue
+                }
 
                 val expiresAt = dec.optLong("expiresAt", 0L)
                 if (expiresAt in 1..now) continue
@@ -407,9 +446,21 @@ object FirebaseRestClient {
                     )
                 )
             }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            lastError = "Parse messages error: ${e.localizedMessage ?: e.javaClass.simpleName}"
+            return MessagesFetchResult(
+                messages = list.sortedBy { it.time },
+                error = lastError,
+                decryptFailCount = decryptFails,
+                lastDecryptError = lastDecErr
+            )
         }
-        return list.sortedBy { it.time }
+        return MessagesFetchResult(
+            messages = list.sortedBy { it.time },
+            error = null,
+            decryptFailCount = decryptFails,
+            lastDecryptError = lastDecErr
+        )
     }
 
     suspend fun sendMessageWithKey(msg: ChatMessage, roomId: String, key: SecretKeySpec): Boolean {
@@ -533,15 +584,18 @@ object FirebaseRestClient {
         return try { JSONObject(raw) } catch (_: Exception) { null }
     }
 
-    suspend fun startCallSignal(fromUid: String, fromName: String, roomId: String) {
+    suspend fun startCallSignal(fromUid: String, fromName: String, roomId: String): Boolean {
+        val now = System.currentTimeMillis()
         val obj = JSONObject().apply {
             put("from", fromUid)
             put("name", fromName)
             put("status", "ringing")
-            put("time", System.currentTimeMillis())
+            put("ts", now)
+            put("time", now)
         }
-        request("${roomBase(roomId)}/call.json", "PUT", obj.toString())
-        notifyWorker(fromUid, "call", roomId)
+        val ok = request("${roomBase(roomId)}/call.json", "PUT", obj.toString()) != null
+        if (ok) notifyWorker(fromUid, "call", roomId)
+        return ok
     }
 
     suspend fun updateCallStatus(roomId: String, status: String) {
@@ -551,5 +605,45 @@ object FirebaseRestClient {
     suspend fun endCallSignal(roomId: String) {
         request("${roomBase(roomId)}/call.json", "DELETE")
         request("${roomBase(roomId)}/rtc.json", "DELETE")
+    }
+
+    suspend fun putRtcOffer(roomId: String, offer: JSONObject): Boolean =
+        request("${roomBase(roomId)}/rtc/offer.json", "PUT", offer.toString()) != null
+
+    suspend fun getRtcOffer(roomId: String): JSONObject? {
+        val raw = request("${roomBase(roomId)}/rtc/offer.json") ?: return null
+        if (raw.trim() == "null") return null
+        return try { JSONObject(raw) } catch (_: Exception) { null }
+    }
+
+    suspend fun putRtcAnswer(roomId: String, answer: JSONObject): Boolean =
+        request("${roomBase(roomId)}/rtc/answer.json", "PUT", answer.toString()) != null
+
+    suspend fun getRtcAnswer(roomId: String): JSONObject? {
+        val raw = request("${roomBase(roomId)}/rtc/answer.json") ?: return null
+        if (raw.trim() == "null") return null
+        return try { JSONObject(raw) } catch (_: Exception) { null }
+    }
+
+    suspend fun pushRtcCandidate(roomId: String, isCaller: Boolean, candidate: JSONObject): Boolean {
+        val node = if (isCaller) "callerCandidates" else "calleeCandidates"
+        return request("${roomBase(roomId)}/rtc/$node.json", "POST", candidate.toString()) != null
+    }
+
+    suspend fun fetchRtcCandidates(roomId: String, fromCaller: Boolean): Map<String, JSONObject> {
+        val node = if (fromCaller) "callerCandidates" else "calleeCandidates"
+        val raw = request("${roomBase(roomId)}/rtc/$node.json") ?: return emptyMap()
+        if (raw.trim() == "null") return emptyMap()
+        val result = mutableMapOf<String, JSONObject>()
+        try {
+            val root = JSONObject(raw)
+            val keys = root.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                root.optJSONObject(k)?.let { result[k] = it }
+            }
+        } catch (_: Exception) {
+        }
+        return result
     }
 }

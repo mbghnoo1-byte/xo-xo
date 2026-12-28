@@ -43,6 +43,13 @@ data class RoomMeta(
     val createdAt: Long = 0L
 )
 
+data class MessagesFetchResult(
+    val messages: List<ChatMessage> = emptyList(),
+    val error: String? = null,
+    val decryptFailCount: Int = 0,
+    val lastDecryptError: String? = null
+)
+
 data class AdminRoomSummary(
     val roomId: String,
     val messageCount: Int = 0,

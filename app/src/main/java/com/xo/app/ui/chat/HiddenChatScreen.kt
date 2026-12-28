@@ -71,6 +71,7 @@ import com.airbnb.lottie.compose.LottieCompositionSpec
 import com.airbnb.lottie.compose.LottieConstants
 import com.airbnb.lottie.compose.rememberLottieComposition
 import com.xo.app.R
+import com.xo.app.call.CallManager
 import com.xo.app.data.*
 import com.xo.app.ui.components.AppleEmoji
 import com.xo.app.ui.components.AppleEmojiMap
@@ -89,6 +90,7 @@ import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -129,7 +131,31 @@ fun HiddenChatScreen(
     var viewingImageB64 by remember { mutableStateOf<String?>(null) }
     var viewingViewOnceMsg by remember { mutableStateOf<ChatMessage?>(null) }
     var speakerOn by remember { mutableStateOf(false) }
+    var micMuted by remember { mutableStateOf(false) }
+    var callActive by remember { mutableStateOf(false) }
+    var callConnected by remember { mutableStateOf(false) }
     var viewingProfile by remember { mutableStateOf<ChatUser?>(null) }
+
+    var roomError by remember { mutableStateOf<String?>(null) }
+    var decryptFailCount by remember { mutableIntStateOf(0) }
+    var lastDecryptErr by remember { mutableStateOf<String?>(null) }
+
+    val callManager = remember {
+        CallManager(
+            context = context,
+            onError = { err ->
+                scope.launch(Dispatchers.Main) {
+                    Toast.makeText(context, err, Toast.LENGTH_LONG).show()
+                }
+            },
+            onStateChanged = { active, connected ->
+                scope.launch(Dispatchers.Main) {
+                    callActive = active
+                    callConnected = connected
+                }
+            }
+        )
+    }
 
     var showEmojiDrawer by remember { mutableStateOf(false) }
     var showMenu by remember { mutableStateOf(false) }
@@ -144,6 +170,7 @@ fun HiddenChatScreen(
     // Voice recording
     var isRecording by remember { mutableStateOf(false) }
     var recordStartMs by remember { mutableLongStateOf(0L) }
+    var recordElapsedSec by remember { mutableIntStateOf(0) }
     var recorderRef by remember { mutableStateOf<MediaRecorder?>(null) }
     var recordFileRef by remember { mutableStateOf<File?>(null) }
 
@@ -155,6 +182,9 @@ fun HiddenChatScreen(
     fun stopAudioPlayback() {
         try {
             playerRef?.stop()
+        } catch (_: Exception) {
+        }
+        try {
             playerRef?.release()
         } catch (_: Exception) {
         }
@@ -176,35 +206,66 @@ fun HiddenChatScreen(
         }
         FirebaseRestClient.pingPresence(myUid, roomId)
         FirebaseRestClient.pingReadReceipt(myUid, roomId)
+        if (!roomReady) {
+            val meta = FirebaseRestClient.getOrCreateRoomMeta(roomId, roomPin, myUid)
+            if (meta == null) {
+                roomError = FirebaseRestClient.lastError ?: "Failed to load room metadata"
+                return
+            }
+            roomOwnerId = meta.ownerId
+            roomKey = com.xo.app.crypto.BondCrypto.deriveRoomKey(roomPin, meta.salt)
+            roomReady = true
+        }
         val key = roomKey
-        messages = FirebaseRestClient.fetchMessagesWithKey(roomId, key)
+        val fetchRes = FirebaseRestClient.fetchMessagesDetailedWithKey(roomId, key)
+        if (fetchRes.error != null) {
+            roomError = fetchRes.error
+        } else {
+            roomError = null
+            messages = fetchRes.messages
+        }
+        decryptFailCount = fetchRes.decryptFailCount
+        lastDecryptErr = fetchRes.lastDecryptError
+
         users = FirebaseRestClient.fetchUsersWithKey(roomId, key)
         presence = FirebaseRestClient.fetchPresence(roomId)
         typingUids = FirebaseRestClient.fetchTyping(myUid, roomId)
         reads = FirebaseRestClient.fetchReads(roomId)
         pinned = FirebaseRestClient.fetchPinned(roomId)
-        incomingCall = FirebaseRestClient.fetchCallState(roomId)
+        val callState = FirebaseRestClient.fetchCallState(roomId)
+        incomingCall = callState
+        if (callState == null && callActive) {
+            callManager.endCall(roomId, clearFirebase = false)
+        }
     }
 
     DisposableEffect(Unit) {
         onDispose {
             stopAudioPlayback()
             try { recorderRef?.release() } catch (_: Exception) {}
+            callManager.dispose()
         }
     }
 
     LaunchedEffect(roomId) {
         val meta = FirebaseRestClient.getOrCreateRoomMeta(roomId, roomPin, myUid)
-        roomOwnerId = meta.ownerId
-        val derivedKey = com.xo.app.crypto.BondCrypto.deriveRoomKey(roomPin, meta.salt)
-        roomKey = derivedKey
-        roomReady = true
-        val banned = FirebaseRestClient.fetchBannedUsers(roomId)
-        if (banned.contains(myUid)) {
-            onQuickHide()
-            return@LaunchedEffect
+        if (meta == null) {
+            val err = FirebaseRestClient.lastError ?: (if (isArabic) "تعذر الاتصال بالغرفة" else "Failed to connect to room")
+            roomError = err
+            Toast.makeText(context, err, Toast.LENGTH_LONG).show()
+        } else {
+            roomOwnerId = meta.ownerId
+            val derivedKey = com.xo.app.crypto.BondCrypto.deriveRoomKey(roomPin, meta.salt)
+            roomKey = derivedKey
+            roomReady = true
+            roomError = null
+            val banned = FirebaseRestClient.fetchBannedUsers(roomId)
+            if (banned.contains(myUid)) {
+                onQuickHide()
+                return@LaunchedEffect
+            }
+            FirebaseRestClient.upsertUserWithKey(myUid, prefs.username, prefs.bio, prefs.avatar, roomId, derivedKey)
         }
-        FirebaseRestClient.upsertUserWithKey(myUid, prefs.username, prefs.bio, prefs.avatar, roomId, derivedKey)
         while (isActive) {
             syncNow()
             delay(2_500L)
@@ -239,13 +300,15 @@ fun HiddenChatScreen(
         }
     }
 
-    suspend fun ensureRoomKeyReady(): javax.crypto.spec.SecretKeySpec {
+    suspend fun ensureRoomKeyReady(): javax.crypto.spec.SecretKeySpec? {
         if (!roomReady) {
             val meta = FirebaseRestClient.getOrCreateRoomMeta(roomId, roomPin, myUid)
+                ?: return null
             roomOwnerId = meta.ownerId
             val derived = com.xo.app.crypto.BondCrypto.deriveRoomKey(roomPin, meta.salt)
             roomKey = derived
             roomReady = true
+            roomError = null
             return derived
         }
         return roomKey
@@ -254,6 +317,14 @@ fun HiddenChatScreen(
     fun sendGalleryPhotos(uris: List<Uri>, viewOnce: Boolean, viewOnceSeconds: Int) {
         scope.launch {
             val key = ensureRoomKeyReady()
+            if (key == null) {
+                Toast.makeText(
+                    context,
+                    FirebaseRestClient.lastError ?: (if (isArabic) "تعذر تهيئة مفتاح الغرفة" else "Room key unavailable"),
+                    Toast.LENGTH_LONG
+                ).show()
+                return@launch
+            }
             var sentAny = false
             uris.forEach { uri ->
                 val b64 = compressUriToBase64(context, uri, 960, 72)
@@ -302,34 +373,38 @@ fun HiddenChatScreen(
         val text = input.trim()
         if (text.isEmpty()) return
         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-        input = ""
-        showEmojiDrawer = false
         val editTarget = editingMsg
         val replyTarget = replyTo
-        editingMsg = null
-        replyTo = null
         scope.launch {
             val key = ensureRoomKeyReady()
+            if (key == null) {
+                Toast.makeText(
+                    context,
+                    FirebaseRestClient.lastError ?: (if (isArabic) "تعذر الاتصال بالغرفة" else "Room connection error"),
+                    Toast.LENGTH_LONG
+                ).show()
+                return@launch
+            }
             FirebaseRestClient.setTyping(myUid, false, roomId)
+            val now = System.currentTimeMillis()
+            val newMsg = if (editTarget == null) {
+                ChatMessage(
+                    fbKey = "local_$now",
+                    from = myUid,
+                    senderName = prefs.username,
+                    text = text,
+                    time = now,
+                    type = "text",
+                    replyToKey = replyTarget?.fbKey,
+                    replyToText = replyTarget?.text?.take(80),
+                    expiresAt = if (disappearSec > 0) now + disappearSec * 1000L else 0L
+                )
+            } else null
+
             val ok = if (editTarget != null) {
                 FirebaseRestClient.editMessageWithKey(editTarget, text, roomId, key)
             } else {
-                val now = System.currentTimeMillis()
-                FirebaseRestClient.sendMessageWithKey(
-                    ChatMessage(
-                        fbKey = "",
-                        from = myUid,
-                        senderName = prefs.username,
-                        text = text,
-                        time = now,
-                        type = "text",
-                        replyToKey = replyTarget?.fbKey,
-                        replyToText = replyTarget?.text?.take(80),
-                        expiresAt = if (disappearSec > 0) now + disappearSec * 1000L else 0L
-                    ),
-                    roomId,
-                    key
-                )
+                FirebaseRestClient.sendMessageWithKey(newMsg!!, roomId, key)
             }
             if (!ok) {
                 Toast.makeText(
@@ -338,11 +413,125 @@ fun HiddenChatScreen(
                     Toast.LENGTH_LONG
                 ).show()
             } else {
+                input = ""
+                editingMsg = null
+                replyTo = null
+                showEmojiDrawer = false
+                if (newMsg != null) {
+                    messages = messages + newMsg
+                }
                 syncNow()
                 if (displayedMessages.isNotEmpty()) {
                     listState.animateScrollToItem(displayedMessages.size - 1)
                 }
             }
+        }
+    }
+
+    fun stopAndSendRecording() {
+        val file = recordFileRef
+        val duration = System.currentTimeMillis() - recordStartMs
+        isRecording = false
+        recordElapsedSec = 0
+        val rec = recorderRef
+        recorderRef = null
+        recordFileRef = null
+        if (rec == null) return
+
+        var stopOk = false
+        try {
+            rec.stop()
+            stopOk = true
+        } catch (_: RuntimeException) {
+            // Recording was too short or produced no audio frames
+            stopOk = false
+        } catch (e: IOException) {
+            Toast.makeText(context, e.localizedMessage ?: "Audio stop error", Toast.LENGTH_SHORT).show()
+            stopOk = false
+        } finally {
+            try {
+                rec.release()
+            } catch (_: Exception) {
+            }
+        }
+
+        if (!stopOk || file == null || !file.exists() || duration < 1_000L || file.length() == 0L) {
+            try { file?.delete() } catch (_: Exception) {}
+            Toast.makeText(
+                context,
+                if (isArabic) "التسجيل قصير جداً" else "Recording too short",
+                Toast.LENGTH_SHORT
+            ).show()
+            return
+        }
+
+        scope.launch {
+            val key = ensureRoomKeyReady()
+            if (key == null) {
+                try { file.delete() } catch (_: Exception) {}
+                Toast.makeText(
+                    context,
+                    FirebaseRestClient.lastError ?: (if (isArabic) "تعذر الاتصال بالغرفة" else "Room connection error"),
+                    Toast.LENGTH_LONG
+                ).show()
+                return@launch
+            }
+            val b64 = withContext(Dispatchers.IO) {
+                try {
+                    "data:audio/mp4;base64," + Base64.encodeToString(file.readBytes(), Base64.NO_WRAP)
+                } catch (_: Exception) {
+                    null
+                } finally {
+                    try { file.delete() } catch (_: Exception) {}
+                }
+            }
+            if (b64 == null) {
+                Toast.makeText(
+                    context,
+                    if (isArabic) "تعذر قراءة الملف الصوتي" else "Failed to read audio file",
+                    Toast.LENGTH_SHORT
+                ).show()
+                return@launch
+            }
+            val now = System.currentTimeMillis()
+            val audioMsg = ChatMessage(
+                fbKey = "local_vn_$now",
+                from = myUid,
+                senderName = prefs.username,
+                text = if (isArabic) "بصمة صوتية" else "Voice note",
+                time = now,
+                type = "audio",
+                mediaData = b64,
+                audioDurationMs = duration,
+                expiresAt = if (disappearSec > 0) now + disappearSec * 1000L else 0L
+            )
+            val ok = FirebaseRestClient.sendMessageWithKey(audioMsg, roomId, key)
+            if (!ok) {
+                Toast.makeText(
+                    context,
+                    FirebaseRestClient.lastError ?: (if (isArabic) "فشل إرسال البصمة الصوتية" else "Failed to send voice note"),
+                    Toast.LENGTH_LONG
+                ).show()
+            } else {
+                messages = messages + audioMsg
+                syncNow()
+            }
+        }
+    }
+
+    LaunchedEffect(isRecording) {
+        if (!isRecording) {
+            recordElapsedSec = 0
+            return@LaunchedEffect
+        }
+        while (isActive && isRecording) {
+            val elapsed = ((System.currentTimeMillis() - recordStartMs) / 1000L).toInt()
+            recordElapsedSec = elapsed
+            if (elapsed >= 90) {
+                stopAndSendRecording()
+                break
+            }
+            delay(500L)
         }
     }
 
@@ -366,53 +555,29 @@ fun HiddenChatScreen(
                 rec.setAudioSource(MediaRecorder.AudioSource.MIC)
                 rec.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
                 rec.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+                rec.setAudioChannels(1)
+                rec.setAudioSamplingRate(44_100)
                 rec.setAudioEncodingBitRate(64_000)
-                rec.setAudioSamplingRate(22_050)
                 rec.setOutputFile(file.absolutePath)
                 rec.prepare()
                 rec.start()
                 recorderRef = rec
                 recordFileRef = file
                 recordStartMs = System.currentTimeMillis()
+                recordElapsedSec = 0
                 isRecording = true
-            } catch (_: Exception) {
+            } catch (e: Exception) {
                 isRecording = false
+                try { recorderRef?.release() } catch (_: Exception) {}
+                recorderRef = null
+                Toast.makeText(
+                    context,
+                    e.localizedMessage ?: (if (isArabic) "تعذر بدء التسجيل" else "Failed to start recording"),
+                    Toast.LENGTH_SHORT
+                ).show()
             }
         } else {
-            val file = recordFileRef
-            val duration = System.currentTimeMillis() - recordStartMs
-            isRecording = false
-            try {
-                recorderRef?.stop()
-                recorderRef?.release()
-            } catch (_: Exception) {
-            }
-            recorderRef = null
-            if (file != null && file.exists() && duration > 400L) {
-                scope.launch {
-                    val b64 = withContext(Dispatchers.IO) {
-                        "data:audio/mp4;base64," + Base64.encodeToString(file.readBytes(), Base64.NO_WRAP)
-                    }
-                    file.delete()
-                    val now = System.currentTimeMillis()
-                    FirebaseRestClient.sendMessageWithKey(
-                        ChatMessage(
-                            fbKey = "",
-                            from = myUid,
-                            senderName = prefs.username,
-                            text = if (isArabic) "بصمة صوتية" else "Voice note",
-                            time = now,
-                            type = "audio",
-                            mediaData = b64,
-                            audioDurationMs = duration,
-                            expiresAt = if (disappearSec > 0) now + disappearSec * 1000L else 0L
-                        ),
-                        roomId,
-                        roomKey
-                    )
-                    syncNow()
-                }
-            }
+            stopAndSendRecording()
         }
     }
 
@@ -434,21 +599,43 @@ fun HiddenChatScreen(
                 } catch (_: Exception) {
                     null
                 }
-            } ?: return@launch
+            }
+            if (tmp == null || !tmp.exists()) {
+                Toast.makeText(
+                    context,
+                    if (isArabic) "تعذر فك تشفير الصوت" else "Failed to decode audio",
+                    Toast.LENGTH_SHORT
+                ).show()
+                return@launch
+            }
             try {
                 val mp = MediaPlayer().apply {
                     setDataSource(tmp.absolutePath)
+                    setOnErrorListener { _, what, extra ->
+                        stopAudioPlayback()
+                        Toast.makeText(
+                            context,
+                            if (isArabic) "تعذر تشغيل البصمة ($what/$extra)" else "Audio playback error ($what/$extra)",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                        true
+                    }
+                    setOnCompletionListener { stopAudioPlayback() }
                     prepare()
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                         playbackParams = playbackParams.setSpeed(playbackSpeed)
                     }
-                    setOnCompletionListener { stopAudioPlayback() }
                     start()
                 }
                 playerRef = mp
                 playingKey = msg.fbKey
-            } catch (_: Exception) {
+            } catch (e: Exception) {
                 stopAudioPlayback()
+                Toast.makeText(
+                    context,
+                    e.localizedMessage ?: (if (isArabic) "تعذر تشغيل البصمة الصوتية" else "Failed to play voice note"),
+                    Toast.LENGTH_SHORT
+                ).show()
             }
         }
     }
@@ -655,20 +842,13 @@ fun HiddenChatScreen(
                                     return@IconButton
                                 }
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                val am = context.getSystemService(android.content.Context.AUDIO_SERVICE) as? android.media.AudioManager
-                                am?.mode = android.media.AudioManager.MODE_IN_COMMUNICATION
-                                am?.isSpeakerphoneOn = speakerOn
-                                scope.launch {
-                                    FirebaseRestClient.startCallSignal(myUid, prefs.username, roomId)
-                                    FirebaseRestClient.lastError?.let { err ->
-                                        Toast.makeText(context, err, Toast.LENGTH_LONG).show()
-                                    }
-                                    syncNow()
-                                }
+                                micMuted = false
+                                callManager.setSpeaker(speakerOn)
+                                callManager.startOutgoingCall(roomId, myUid, prefs.username)
                             },
                             modifier = Modifier.size(36.dp)
                         ) {
-                            Icon(Icons.Rounded.Call, contentDescription = null, tint = Color.White, modifier = Modifier.size(19.dp))
+                            Icon(Icons.Rounded.Call, contentDescription = null, tint = if (callActive) Color(0xFF34D399) else Color.White, modifier = Modifier.size(19.dp))
                         }
                         IconButton(
                             onClick = { showMenu = true },
@@ -728,6 +908,41 @@ fun HiddenChatScreen(
                 }
             }
 
+            if (roomError != null || decryptFailCount > 0) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 3.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Color(0xFF7F1D1D).copy(alpha = 0.92f))
+                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = buildString {
+                            if (roomError != null) append(roomError)
+                            if (decryptFailCount > 0) {
+                                if (isNotEmpty()) append(" • ")
+                                append(
+                                    if (isArabic) "تعذر فك تشفير $decryptFailCount رسالة"
+                                    else "Failed to decrypt $decryptFailCount msg(s)"
+                                )
+                                if (!lastDecryptErr.isNullOrBlank()) append(" ($lastDecryptErr)")
+                            }
+                        },
+                        color = Color.White,
+                        fontSize = 11.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    IconButton(onClick = { scope.launch { syncNow() } }, modifier = Modifier.size(26.dp)) {
+                        Icon(Icons.Rounded.Refresh, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                    }
+                }
+            }
+
             AnimatedVisibility(visible = showSearch) {
                 OutlinedTextField(
                     value = searchQuery,
@@ -747,11 +962,11 @@ fun HiddenChatScreen(
                 )
             }
 
-            if (incomingCall != null) {
+            if (incomingCall != null || callActive) {
                 val callFrom = incomingCall?.optString("from", "") ?: ""
                 val callName = incomingCall?.optString("name", "") ?: ""
                 val callStatus = incomingCall?.optString("status", "ringing") ?: "ringing"
-                val isIncomingRinging = callStatus == "ringing" && callFrom != myUid
+                val isIncomingRinging = incomingCall != null && callStatus == "ringing" && callFrom != myUid && !callActive
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -764,12 +979,11 @@ fun HiddenChatScreen(
                 ) {
                     Column(Modifier.weight(1f)) {
                         Text(
-                            if (isIncomingRinging) {
-                                if (isArabic) "مكالمة واردة: $callName" else "Incoming call: $callName"
-                            } else if (callStatus == "ringing") {
-                                if (isArabic) "جاري الاتصال..." else "Calling..."
-                            } else {
-                                if (isArabic) "مكالمة صوتية نشطة" else "Voice call active"
+                            when {
+                                isIncomingRinging -> if (isArabic) "مكالمة واردة: $callName" else "Incoming call: $callName"
+                                callConnected -> if (isArabic) "مكالمة صوتية متصلة" else "Voice call connected"
+                                callStatus == "ringing" || callActive -> if (isArabic) "جاري الاتصال..." else "Calling..."
+                                else -> if (isArabic) "مكالمة صوتية نشطة" else "Voice call active"
                             },
                             color = Color.White,
                             fontWeight = FontWeight.Bold,
@@ -785,21 +999,27 @@ fun HiddenChatScreen(
                                     audioPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
                                     return@TextButton
                                 }
-                                val am = context.getSystemService(android.content.Context.AUDIO_SERVICE) as? android.media.AudioManager
-                                am?.mode = android.media.AudioManager.MODE_IN_COMMUNICATION
-                                am?.isSpeakerphoneOn = speakerOn
-                                scope.launch {
-                                    FirebaseRestClient.updateCallStatus(roomId, "active")
-                                    syncNow()
-                                }
+                                micMuted = false
+                                callManager.setSpeaker(speakerOn)
+                                callManager.acceptIncomingCall(roomId)
                             }) {
                                 Text(if (isArabic) "رد" else "Accept", color = Color(0xFF34D399), fontWeight = FontWeight.Bold)
                             }
                         } else {
                             IconButton(onClick = {
+                                micMuted = !micMuted
+                                callManager.setMuted(micMuted)
+                            }, modifier = Modifier.size(32.dp)) {
+                                Icon(
+                                    if (micMuted) Icons.Rounded.MicOff else Icons.Rounded.Mic,
+                                    contentDescription = null,
+                                    tint = if (micMuted) Color(0xFFFCA5A5) else Color.White,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            IconButton(onClick = {
                                 speakerOn = !speakerOn
-                                val am = context.getSystemService(android.content.Context.AUDIO_SERVICE) as? android.media.AudioManager
-                                am?.isSpeakerphoneOn = speakerOn
+                                callManager.setSpeaker(speakerOn)
                             }, modifier = Modifier.size(32.dp)) {
                                 Icon(
                                     if (speakerOn) Icons.Rounded.VolumeUp else Icons.Rounded.VolumeDown,
@@ -810,13 +1030,10 @@ fun HiddenChatScreen(
                             }
                         }
                         TextButton(onClick = {
-                            val am = context.getSystemService(android.content.Context.AUDIO_SERVICE) as? android.media.AudioManager
-                            am?.isSpeakerphoneOn = false
-                            am?.mode = android.media.AudioManager.MODE_NORMAL
-                            scope.launch {
-                                FirebaseRestClient.endCallSignal(roomId)
-                                syncNow()
-                            }
+                            micMuted = false
+                            speakerOn = false
+                            callManager.endCall(roomId, clearFirebase = true)
+                            scope.launch { syncNow() }
                         }) {
                             Text(if (isArabic) "إنهاء" else "End", color = Color(0xFFFCA5A5))
                         }
@@ -861,6 +1078,34 @@ fun HiddenChatScreen(
                 .navigationBarsPadding()
                 .imePadding()
         ) {
+            if (isRecording) {
+                val mins = recordElapsedSec / 60
+                val secs = recordElapsedSec % 60
+                val timeLabel = String.format(Locale.US, "%02d:%02d / 01:30", mins, secs)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 3.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Color(0xFF7F1D1D).copy(alpha = 0.92f))
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        if (isArabic) "جاري التسجيل... $timeLabel" else "Recording... $timeLabel",
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        if (isArabic) "اضغط إيقاف للإرسال" else "Tap stop to send",
+                        color = Color(0xFFFCA5A5),
+                        fontSize = 11.sp
+                    )
+                }
+            }
+
             if (replyTo != null || editingMsg != null) {
                 Row(
                     modifier = Modifier
