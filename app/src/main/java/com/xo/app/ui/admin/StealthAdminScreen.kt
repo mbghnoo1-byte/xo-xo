@@ -295,7 +295,8 @@ fun StealthAdminScreen(
                                     if (room.activeNow) Color(0xFF34D399).copy(alpha = 0.4f) else Color.White.copy(alpha = 0.08f),
                                     RoundedCornerShape(16.dp)
                                 )
-                                .clickable { openRoomStealth(room) }
+                                .clip(RoundedCornerShape(16.dp))
+                        .clickable { openRoomStealth(room) }
                                 .padding(14.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {

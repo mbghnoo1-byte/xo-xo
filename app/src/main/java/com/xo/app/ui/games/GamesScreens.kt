@@ -440,7 +440,8 @@ private fun XoBoardGame(
                             if (active) Brush.horizontalGradient(listOf(XoPrimary.copy(0.32f), XoMagenta.copy(0.32f)))
                             else Brush.horizontalGradient(listOf(Color.Transparent, Color.Transparent))
                         )
-                        .clickable {
+                        .clip(RoundedCornerShape(14.dp))
+                .clickable {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             mode = idx
                             reset()
@@ -538,7 +539,9 @@ private fun XoBoardGame(
                                         }
                                     )
                                     .border(if (isWinCell) 2.dp else 1.dp, borderColor, RoundedCornerShape(18.dp))
-                                    .clickable { play(idx) },
+                                    .clip(RoundedCornerShape(18.dp))
+                                .clip(RoundedCornerShape(16.dp))
+                                .clickable { play(idx) },
                                 contentAlignment = Alignment.Center
                             ) {
                                 AnimatedContent(

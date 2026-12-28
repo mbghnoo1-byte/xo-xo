@@ -3,6 +3,8 @@ package com.xo.app.data
 import androidx.compose.ui.graphics.Color
 import org.json.JSONObject
 
+enum class SendStatus { SENT, PENDING, FAILED }
+
 data class ChatMessage(
     val fbKey: String,
     val from: String,
@@ -19,7 +21,9 @@ data class ChatMessage(
     val audioDurationMs: Long = 0L,
     val viewOnce: Boolean = false,
     val viewOnceSeconds: Int = 0, // 0 = until closed, 5/15/30 = timed
-    val viewOnceOpened: Boolean = false
+    val viewOnceOpened: Boolean = false,
+    val localId: String = "",
+    val sendStatus: SendStatus = SendStatus.SENT
 )
 
 data class ChatUser(

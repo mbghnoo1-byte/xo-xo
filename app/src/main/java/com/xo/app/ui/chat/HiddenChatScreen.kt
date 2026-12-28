@@ -222,7 +222,19 @@ fun HiddenChatScreen(
             roomError = fetchRes.error
         } else {
             roomError = null
-            messages = fetchRes.messages
+            val pendingOrFailed = messages.filter {
+                it.sendStatus != SendStatus.SENT &&
+                    fetchRes.messages.none { remote -> remote.fbKey == it.fbKey || (it.localId.isNotBlank() && remote.time == it.time && remote.from == it.from && remote.text == it.text) }
+            }
+            messages = fetchRes.messages + pendingOrFailed
+            withContext(Dispatchers.IO) {
+                ChatLocalCache.saveRoom(
+                    context = context,
+                    roomId = roomId,
+                    messages = fetchRes.messages,
+                    ownerId = roomOwnerId
+                )
+            }
         }
         decryptFailCount = fetchRes.decryptFailCount
         lastDecryptErr = fetchRes.lastDecryptError
@@ -248,10 +260,21 @@ fun HiddenChatScreen(
     }
 
     LaunchedEffect(roomId) {
+        val cached = withContext(Dispatchers.IO) { ChatLocalCache.loadRoom(context, roomId) }
+        if (cached != null) {
+            if (messages.isEmpty() && cached.messages.isNotEmpty()) {
+                messages = cached.messages
+            }
+            if (cached.salt.isNotBlank() && !roomReady) {
+                roomOwnerId = cached.ownerId
+                roomKey = com.xo.app.crypto.BondCrypto.deriveRoomKey(roomPin, cached.salt)
+                roomReady = true
+            }
+        }
         val meta = FirebaseRestClient.getOrCreateRoomMeta(roomId, roomPin, myUid)
         if (meta == null) {
             val err = FirebaseRestClient.lastError ?: (if (isArabic) "تعذر الاتصال بالغرفة" else "Failed to connect to room")
-            roomError = err
+            if (messages.isEmpty()) roomError = err
             Toast.makeText(context, err, Toast.LENGTH_LONG).show()
         } else {
             roomOwnerId = meta.ownerId
@@ -369,15 +392,102 @@ fun HiddenChatScreen(
         if (uri != null) sendGalleryPhotos(listOf(uri), false, 0)
     }
 
+    fun retryMessage(failedMsg: ChatMessage) {
+        val targetId = failedMsg.localId.ifBlank { failedMsg.fbKey }
+        messages = messages.map {
+            if ((it.localId.ifBlank { it.fbKey }) == targetId) it.copy(sendStatus = SendStatus.PENDING) else it
+        }
+        scope.launch {
+            val key = ensureRoomKeyReady()
+            val ok = if (key != null) {
+                FirebaseRestClient.sendMessageWithKey(failedMsg.copy(sendStatus = SendStatus.SENT), roomId, key)
+            } else false
+            if (ok) {
+                messages = messages.map {
+                    if ((it.localId.ifBlank { it.fbKey }) == targetId) it.copy(sendStatus = SendStatus.SENT) else it
+                }
+                syncNow()
+            } else {
+                messages = messages.map {
+                    if ((it.localId.ifBlank { it.fbKey }) == targetId) it.copy(sendStatus = SendStatus.FAILED) else it
+                }
+                Toast.makeText(
+                    context,
+                    FirebaseRestClient.lastError ?: (if (isArabic) "فشل إرسال الرسالة" else "Failed to send message"),
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+    }
+
     fun sendText() {
         val text = input.trim()
         if (text.isEmpty()) return
         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         val editTarget = editingMsg
         val replyTarget = replyTo
+
+        if (editTarget != null) {
+            input = ""
+            editingMsg = null
+            replyTo = null
+            showEmojiDrawer = false
+            scope.launch {
+                val key = ensureRoomKeyReady()
+                if (key == null) {
+                    Toast.makeText(
+                        context,
+                        FirebaseRestClient.lastError ?: (if (isArabic) "تعذر الاتصال بالغرفة" else "Room connection error"),
+                        Toast.LENGTH_LONG
+                    ).show()
+                    return@launch
+                }
+                FirebaseRestClient.setTyping(myUid, false, roomId)
+                val ok = FirebaseRestClient.editMessageWithKey(editTarget, text, roomId, key)
+                if (!ok) {
+                    Toast.makeText(
+                        context,
+                        FirebaseRestClient.lastError ?: (if (isArabic) "فشل تعديل الرسالة" else "Failed to edit message"),
+                        Toast.LENGTH_LONG
+                    ).show()
+                } else {
+                    syncNow()
+                }
+            }
+            return
+        }
+
+        val now = System.currentTimeMillis()
+        val localKey = "local_${now}_${(1000..9999).random()}"
+        val pendingMsg = ChatMessage(
+            fbKey = localKey,
+            localId = localKey,
+            from = myUid,
+            senderName = prefs.username,
+            text = text,
+            time = now,
+            type = "text",
+            replyToKey = replyTarget?.fbKey,
+            replyToText = replyTarget?.text?.take(80),
+            expiresAt = if (disappearSec > 0) now + disappearSec * 1000L else 0L,
+            sendStatus = SendStatus.PENDING
+        )
+
+        // 0ms Optimistic UI: clear input & append message immediately
+        input = ""
+        replyTo = null
+        showEmojiDrawer = false
+        messages = messages + pendingMsg
+
         scope.launch {
+            if (displayedMessages.isNotEmpty()) {
+                listState.animateScrollToItem(displayedMessages.size - 1)
+            }
             val key = ensureRoomKeyReady()
             if (key == null) {
+                messages = messages.map {
+                    if (it.localId == localKey) it.copy(sendStatus = SendStatus.FAILED) else it
+                }
                 Toast.makeText(
                     context,
                     FirebaseRestClient.lastError ?: (if (isArabic) "تعذر الاتصال بالغرفة" else "Room connection error"),
@@ -386,44 +496,21 @@ fun HiddenChatScreen(
                 return@launch
             }
             FirebaseRestClient.setTyping(myUid, false, roomId)
-            val now = System.currentTimeMillis()
-            val newMsg = if (editTarget == null) {
-                ChatMessage(
-                    fbKey = "local_$now",
-                    from = myUid,
-                    senderName = prefs.username,
-                    text = text,
-                    time = now,
-                    type = "text",
-                    replyToKey = replyTarget?.fbKey,
-                    replyToText = replyTarget?.text?.take(80),
-                    expiresAt = if (disappearSec > 0) now + disappearSec * 1000L else 0L
-                )
-            } else null
-
-            val ok = if (editTarget != null) {
-                FirebaseRestClient.editMessageWithKey(editTarget, text, roomId, key)
-            } else {
-                FirebaseRestClient.sendMessageWithKey(newMsg!!, roomId, key)
-            }
+            val ok = FirebaseRestClient.sendMessageWithKey(pendingMsg.copy(sendStatus = SendStatus.SENT), roomId, key)
             if (!ok) {
+                messages = messages.map {
+                    if (it.localId == localKey) it.copy(sendStatus = SendStatus.FAILED) else it
+                }
                 Toast.makeText(
                     context,
                     FirebaseRestClient.lastError ?: (if (isArabic) "فشل إرسال الرسالة" else "Failed to send message"),
                     Toast.LENGTH_LONG
                 ).show()
             } else {
-                input = ""
-                editingMsg = null
-                replyTo = null
-                showEmojiDrawer = false
-                if (newMsg != null) {
-                    messages = messages + newMsg
+                messages = messages.map {
+                    if (it.localId == localKey) it.copy(sendStatus = SendStatus.SENT) else it
                 }
                 syncNow()
-                if (displayedMessages.isNotEmpty()) {
-                    listState.animateScrollToItem(displayedMessages.size - 1)
-                }
             }
         }
     }
@@ -680,6 +767,12 @@ fun HiddenChatScreen(
                     .navigationBarsPadding()
                     .imePadding()
             ) {
+                val isImeVisible = WindowInsets.ime.getBottom(androidx.compose.ui.platform.LocalDensity.current) > 0
+                LaunchedEffect(displayedMessages.size, isImeVisible) {
+                    if (displayedMessages.isNotEmpty() && (isImeVisible || displayedMessages.lastOrNull()?.from == myUid)) {
+                        listState.animateScrollToItem(displayedMessages.size - 1)
+                    }
+                }
                 if (displayedMessages.isEmpty()) {
                     EmptyChatCard(
                         isArabic = isArabic,
@@ -695,10 +788,14 @@ fun HiddenChatScreen(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                         contentPadding = PaddingValues(
                             top = if (showSearch || incomingCall != null || (pinned?.text?.isNotEmpty() == true)) 124.dp else 70.dp,
-                            bottom = if (showEmojiDrawer) 260.dp else 80.dp
+                            bottom = if (showEmojiDrawer) 260.dp else 88.dp
                         )
                     ) {
-                        items(displayedMessages, key = { it.fbKey }) { msg ->
+                        items(
+                            items = displayedMessages,
+                            key = { it.fbKey.ifBlank { it.localId } },
+                            contentType = { it.type }
+                        ) { msg ->
                             val isMine = msg.from == myUid
                             val isRead = isMine && otherReadTs >= msg.time
                             val peer = users[msg.from]
@@ -719,6 +816,7 @@ fun HiddenChatScreen(
                                     }
                                 },
                                 onPlayAudio = { playAudio(msg) },
+                                onRetry = { retryMessage(msg) },
                                 onOpenImage = {
                                     if (msg.viewOnce) {
                                         if (!msg.viewOnceOpened) viewingViewOnceMsg = msg
@@ -964,78 +1062,244 @@ fun HiddenChatScreen(
 
             if (incomingCall != null || callActive) {
                 val callFrom = incomingCall?.optString("from", "") ?: ""
-                val callName = incomingCall?.optString("name", "") ?: ""
+                val callName = incomingCall?.optString("name", "")?.ifBlank { null }
+                    ?: users.values.firstOrNull { it.uid != myUid }?.name
+                    ?: (if (isArabic) "مكالمة صوتية" else "Voice Call")
                 val callStatus = incomingCall?.optString("status", "ringing") ?: "ringing"
                 val isIncomingRinging = incomingCall != null && callStatus == "ringing" && callFrom != myUid && !callActive
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 4.dp)
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(Color(0xFF064E3B).copy(alpha = 0.94f))
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            when {
-                                isIncomingRinging -> if (isArabic) "مكالمة واردة: $callName" else "Incoming call: $callName"
-                                callConnected -> if (isArabic) "مكالمة صوتية متصلة" else "Voice call connected"
-                                callStatus == "ringing" || callActive -> if (isArabic) "جاري الاتصال..." else "Calling..."
-                                else -> if (isArabic) "مكالمة صوتية نشطة" else "Voice call active"
-                            },
-                            color = Color.White,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 13.sp
-                        )
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (isIncomingRinging) {
-                            TextButton(onClick = {
-                                if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO)
-                                    != PackageManager.PERMISSION_GRANTED
-                                ) {
-                                    audioPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                                    return@TextButton
-                                }
-                                micMuted = false
-                                callManager.setSpeaker(speakerOn)
-                                callManager.acceptIncomingCall(roomId)
-                            }) {
-                                Text(if (isArabic) "رد" else "Accept", color = Color(0xFF34D399), fontWeight = FontWeight.Bold)
-                            }
-                        } else {
-                            IconButton(onClick = {
-                                micMuted = !micMuted
-                                callManager.setMuted(micMuted)
-                            }, modifier = Modifier.size(32.dp)) {
-                                Icon(
-                                    if (micMuted) Icons.Rounded.MicOff else Icons.Rounded.Mic,
-                                    contentDescription = null,
-                                    tint = if (micMuted) Color(0xFFFCA5A5) else Color.White,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                            IconButton(onClick = {
-                                speakerOn = !speakerOn
-                                callManager.setSpeaker(speakerOn)
-                            }, modifier = Modifier.size(32.dp)) {
-                                Icon(
-                                    if (speakerOn) Icons.Rounded.VolumeUp else Icons.Rounded.VolumeDown,
-                                    contentDescription = null,
-                                    tint = Color.White,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
+
+                var callSeconds by remember(callConnected) { mutableIntStateOf(0) }
+                LaunchedEffect(callConnected) {
+                    if (callConnected) {
+                        callSeconds = 0
+                        while (isActive) {
+                            delay(1000L)
+                            callSeconds++
                         }
-                        TextButton(onClick = {
-                            micMuted = false
-                            speakerOn = false
-                            callManager.endCall(roomId, clearFirebase = true)
-                            scope.launch { syncNow() }
-                        }) {
-                            Text(if (isArabic) "إنهاء" else "End", color = Color(0xFFFCA5A5))
+                    }
+                }
+                val timerText = String.format("%02d:%02d", callSeconds / 60, callSeconds % 60)
+                val pulseTransition = rememberInfiniteTransition(label = "callPulse")
+                val pulse1 by pulseTransition.animateFloat(
+                    initialValue = 1f,
+                    targetValue = 1.65f,
+                    animationSpec = infiniteRepeatable(
+                        animation = tween(1800, easing = LinearEasing),
+                        repeatMode = RepeatMode.Restart
+                    ),
+                    label = "pulse1"
+                )
+                val pulseAlpha1 by pulseTransition.animateFloat(
+                    initialValue = 0.42f,
+                    targetValue = 0f,
+                    animationSpec = infiniteRepeatable(
+                        animation = tween(1800, easing = LinearEasing),
+                        repeatMode = RepeatMode.Restart
+                    ),
+                    label = "pulseAlpha1"
+                )
+
+                Dialog(
+                    onDismissRequest = {},
+                    properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.verticalGradient(
+                                    listOf(
+                                        Color(0xFF07131A),
+                                        Color(0xFF0B1F2A),
+                                        Color(0xFF050A0F)
+                                    )
+                                )
+                            )
+                            .statusBarsPadding()
+                            .navigationBarsPadding()
+                            .padding(horizontal = 24.dp, vertical = 32.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize(),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.padding(top = 24.dp)
+                            ) {
+                                Text(
+                                    text = callName,
+                                    color = Color.White,
+                                    fontSize = 26.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = when {
+                                        isIncomingRinging -> if (isArabic) "جاري الرنين..." else "Ringing..."
+                                        callConnected -> if (isArabic) "متصل" else "Connected"
+                                        else -> if (isArabic) "جاري الربط..." else "Connecting..."
+                                    },
+                                    color = if (callConnected) Color(0xFF34D399) else Color(0xFF94A3B8),
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                if (callConnected) {
+                                    Text(
+                                        text = timerText,
+                                        color = Color.White,
+                                        fontSize = 22.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.size(220.dp)) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(130.dp)
+                                        .graphicsLayer {
+                                            scaleX = pulse1
+                                            scaleY = pulse1
+                                        }
+                                        .clip(CircleShape)
+                                        .background(Color(0xFF38BDF8).copy(alpha = pulseAlpha1))
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .size(124.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            Brush.linearGradient(
+                                                listOf(Color(0xFF1D4ED8), Color(0xFF0EA5E9))
+                                            )
+                                        )
+                                        .border(2.dp, Color.White.copy(alpha = 0.22f), CircleShape),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = callName.take(1).uppercase(),
+                                        color = Color.White,
+                                        fontSize = 44.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(bottom = 16.dp),
+                                horizontalArrangement = Arrangement.SpaceEvenly,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                if (isIncomingRinging) {
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = Color(0xFFEF4444),
+                                        modifier = Modifier
+                                            .size(66.dp)
+                                            .clip(CircleShape)
+                                            .clickable {
+                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                micMuted = false
+                                                speakerOn = false
+                                                callManager.endCall(roomId, clearFirebase = true)
+                                                scope.launch { syncNow() }
+                                            }
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(Icons.Rounded.CallEnd, contentDescription = null, tint = Color.White, modifier = Modifier.size(30.dp))
+                                        }
+                                    }
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = Color(0xFF22C55E),
+                                        modifier = Modifier
+                                            .size(66.dp)
+                                            .clip(CircleShape)
+                                            .clickable {
+                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO)
+                                                    != PackageManager.PERMISSION_GRANTED
+                                                ) {
+                                                    audioPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                                    return@clickable
+                                                }
+                                                micMuted = false
+                                                callManager.setSpeaker(speakerOn)
+                                                callManager.acceptIncomingCall(roomId)
+                                            }
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(Icons.Rounded.Call, contentDescription = null, tint = Color.White, modifier = Modifier.size(30.dp))
+                                        }
+                                    }
+                                } else {
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = if (micMuted) Color.White else Color.White.copy(alpha = 0.14f),
+                                        modifier = Modifier
+                                            .size(58.dp)
+                                            .clip(CircleShape)
+                                            .clickable {
+                                                micMuted = !micMuted
+                                                callManager.setMuted(micMuted)
+                                            }
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                if (micMuted) Icons.Rounded.MicOff else Icons.Rounded.Mic,
+                                                contentDescription = null,
+                                                tint = if (micMuted) Color(0xFF0F172A) else Color.White,
+                                                modifier = Modifier.size(26.dp)
+                                            )
+                                        }
+                                    }
+
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = Color(0xFFEF4444),
+                                        modifier = Modifier
+                                            .size(68.dp)
+                                            .clip(CircleShape)
+                                            .clickable {
+                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                micMuted = false
+                                                speakerOn = false
+                                                callManager.endCall(roomId, clearFirebase = true)
+                                                scope.launch { syncNow() }
+                                            }
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(Icons.Rounded.CallEnd, contentDescription = null, tint = Color.White, modifier = Modifier.size(30.dp))
+                                        }
+                                    }
+
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = if (speakerOn) Color.White else Color.White.copy(alpha = 0.14f),
+                                        modifier = Modifier
+                                            .size(58.dp)
+                                            .clip(CircleShape)
+                                            .clickable {
+                                                speakerOn = !speakerOn
+                                                callManager.setSpeaker(speakerOn)
+                                            }
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                if (speakerOn) Icons.Rounded.VolumeUp else Icons.Rounded.VolumeDown,
+                                                contentDescription = null,
+                                                tint = if (speakerOn) Color(0xFF0F172A) else Color.White,
+                                                modifier = Modifier.size(26.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -1491,6 +1755,7 @@ fun HiddenChatScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(Color.Black.copy(alpha = 0.95f))
+                    .clip(RoundedCornerShape(12.dp))
                     .clickable { closeAndLock() },
                 contentAlignment = Alignment.Center
             ) {
@@ -1525,7 +1790,7 @@ fun HiddenChatScreen(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
+                    .clip(RoundedCornerShape(18.dp))
                     .background(Color.Black)
                     .clickable { viewingImageB64 = null }
             ) {
@@ -1534,8 +1799,45 @@ fun HiddenChatScreen(
                         bitmap = bmp.asImageBitmap(),
                         contentDescription = null,
                         contentScale = ContentScale.Fit,
-                        modifier = Modifier.fillMaxWidth().padding(8.dp)
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(8.dp)
                     )
+                    Surface(
+                        shape = CircleShape,
+                        color = Color.Black.copy(alpha = 0.72f),
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = 16.dp)
+                            .clip(CircleShape)
+                            .clickable {
+                                scope.launch(Dispatchers.IO) {
+                                    val saved = saveImageToPicturesXo(context, bmp)
+                                    withContext(Dispatchers.Main) {
+                                        Toast.makeText(
+                                            context,
+                                            if (saved) (if (isArabic) "تم الحفظ" else "Saved")
+                                            else (if (isArabic) "فشل الحفظ" else "Save failed"),
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
+                                }
+                            }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Rounded.Download, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                            Text(
+                                text = if (isArabic) "حفظ في المعرض" else "Save to Gallery",
+                                color = Color.White,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -1583,7 +1885,8 @@ fun HiddenChatScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { disappearSec = sec; prefs.disappearSeconds = sec; showTimerDialog = false }
+                                .clip(RoundedCornerShape(12.dp))
+                            .clickable { disappearSec = sec; prefs.disappearSeconds = sec; showTimerDialog = false }
                                 .padding(vertical = 10.dp),
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
@@ -1707,6 +2010,7 @@ private fun MessageBubble(
     playbackSpeed: Float,
     onToggleSpeed: () -> Unit,
     onPlayAudio: () -> Unit,
+    onRetry: () -> Unit = {},
     onOpenImage: () -> Unit,
     onAvatarClick: () -> Unit,
     onClick: () -> Unit
@@ -1851,12 +2155,29 @@ private fun MessageBubble(
                         if (msg.edited) Text("edited", color = Color.White.copy(alpha = 0.6f), fontSize = 10.sp)
                         Text(timeStr, color = Color.White.copy(alpha = 0.7f), fontSize = 10.sp)
                         if (isMine) {
-                            Icon(
-                                if (isRead) Icons.Rounded.DoneAll else Icons.Rounded.Done,
-                                contentDescription = null,
-                                tint = if (isRead) Color(0xFF38BDF8) else Color.White.copy(alpha = 0.7f),
-                                modifier = Modifier.size(14.dp)
-                            )
+                            when (msg.sendStatus) {
+                                SendStatus.PENDING -> Icon(
+                                    Icons.Rounded.Schedule,
+                                    contentDescription = null,
+                                    tint = Color.White.copy(alpha = 0.65f),
+                                    modifier = Modifier.size(13.dp)
+                                )
+                                SendStatus.FAILED -> Icon(
+                                    Icons.Rounded.Warning,
+                                    contentDescription = null,
+                                    tint = Color(0xFFF87171),
+                                    modifier = Modifier
+                                        .size(15.dp)
+                                        .clip(CircleShape)
+                                        .clickable { onRetry() }
+                                )
+                                SendStatus.SENT -> Icon(
+                                    if (isRead) Icons.Rounded.DoneAll else Icons.Rounded.Done,
+                                    contentDescription = null,
+                                    tint = if (isRead) Color(0xFF38BDF8) else Color.White.copy(alpha = 0.7f),
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -1912,5 +2233,34 @@ private suspend fun compressUriToBase64(
         "data:image/jpeg;base64," + Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
     } catch (_: Exception) {
         null
+    }
+}
+
+
+private fun saveImageToPicturesXo(context: android.content.Context, bitmap: Bitmap): Boolean {
+    return try {
+        val filename = "XO_${System.currentTimeMillis()}.jpg"
+        val resolver = context.contentResolver
+        val values = android.content.ContentValues().apply {
+            put(android.provider.MediaStore.Images.Media.DISPLAY_NAME, filename)
+            put(android.provider.MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                put(android.provider.MediaStore.Images.Media.RELATIVE_PATH, "Pictures/XO")
+                put(android.provider.MediaStore.Images.Media.IS_PENDING, 1)
+            }
+        }
+        val uri = resolver.insert(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+            ?: return false
+        resolver.openOutputStream(uri)?.use { out ->
+            bitmap.compress(Bitmap.CompressFormat.JPEG, 95, out)
+        } ?: return false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            values.clear()
+            values.put(android.provider.MediaStore.Images.Media.IS_PENDING, 0)
+            resolver.update(uri, values, null, null)
+        }
+        true
+    } catch (_: Exception) {
+        false
     }
 }

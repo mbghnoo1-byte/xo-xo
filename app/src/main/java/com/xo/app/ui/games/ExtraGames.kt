@@ -645,7 +645,8 @@ fun MinesweeperGameScreen(
                                         Color.White.copy(alpha = if (cell.revealed) 0.06f else 0.16f),
                                         RoundedCornerShape(7.dp)
                                     )
-                                    .clickable { onCellTap(r, c) },
+                                    .clip(RoundedCornerShape(8.dp))
+                        .clickable { onCellTap(r, c) },
                                 contentAlignment = Alignment.Center
                             ) {
                                 when {

@@ -10,11 +10,13 @@ import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.util.concurrent.ConcurrentHashMap
 import javax.crypto.spec.SecretKeySpec
 
 object FirebaseRestClient {
     const val DB_ENDPOINT = "https://shatwhme-default-rtdb.firebaseio.com"
     private const val TIMEOUT_MS = 12_000
+    private val decryptedMessageCache = ConcurrentHashMap<String, Pair<String, ChatMessage>>()
 
     @Volatile
     var lastError: String? = null
@@ -401,6 +403,18 @@ object FirebaseRestClient {
             while (keys.hasNext()) {
                 val fbKey = keys.next()
                 val encObj = root.optJSONObject(fbKey) ?: continue
+                val cacheKey = "$roomId::$fbKey"
+                val rObj = encObj.optJSONObject("reactions")
+                val voOpenedFlag = encObj.optBoolean("voOpened", false)
+                val signature = "${encObj.optString("iv", "")}:${encObj.optString("ct", "")}:$voOpenedFlag:${rObj?.toString() ?: ""}"
+                val cached = decryptedMessageCache[cacheKey]
+                if (cached != null && cached.first == signature) {
+                    val msg = cached.second
+                    if (msg.expiresAt in 1..now) continue
+                    list.add(msg)
+                    continue
+                }
+
                 val dec = BondCrypto.decryptJsonWithKey(encObj, key)
                 if (dec == null) {
                     decryptFails++
@@ -412,39 +426,39 @@ object FirebaseRestClient {
                 if (expiresAt in 1..now) continue
 
                 val reactions = mutableMapOf<String, String>()
-                val rObj = encObj.optJSONObject("reactions") ?: dec.optJSONObject("reactions")
-                if (rObj != null) {
-                    val rKeys = rObj.keys()
+                val effectiveRObj = rObj ?: dec.optJSONObject("reactions")
+                if (effectiveRObj != null) {
+                    val rKeys = effectiveRObj.keys()
                     while (rKeys.hasNext()) {
                         val rk = rKeys.next()
-                        val rv = rObj.optString(rk, "")
+                        val rv = effectiveRObj.optString(rk, "")
                         if (rv.isNotEmpty()) reactions[rk] = rv
                     }
                 }
 
-                val viewOnceOpened = encObj.optBoolean("voOpened", false) || dec.optBoolean("viewOnceOpened", false)
-                list.add(
-                    ChatMessage(
-                        fbKey = fbKey,
-                        from = dec.optString("from", ""),
-                        senderName = dec.optString("senderName", ""),
-                        text = dec.optString("text", ""),
-                        time = dec.optLong("time", 0L),
-                        type = dec.optString("type", "text"),
-                        mediaData = if (viewOnceOpened) null else dec.optString("mediaData", "").ifEmpty {
-                            dec.optString("image", "").ifEmpty { dec.optString("audio", "") }
-                        }.ifEmpty { null },
-                        replyToKey = dec.optString("replyToKey", "").ifEmpty { null },
-                        replyToText = dec.optString("replyToText", "").ifEmpty { null },
-                        edited = dec.optBoolean("edited", false),
-                        expiresAt = expiresAt,
-                        reactions = reactions,
-                        audioDurationMs = dec.optLong("audioDurationMs", 0L),
-                        viewOnce = dec.optBoolean("viewOnce", false),
-                        viewOnceSeconds = dec.optInt("viewOnceSeconds", 0),
-                        viewOnceOpened = viewOnceOpened
-                    )
+                val viewOnceOpened = voOpenedFlag || dec.optBoolean("viewOnceOpened", false)
+                val msg = ChatMessage(
+                    fbKey = fbKey,
+                    from = dec.optString("from", ""),
+                    senderName = dec.optString("senderName", ""),
+                    text = dec.optString("text", ""),
+                    time = dec.optLong("time", 0L),
+                    type = dec.optString("type", "text"),
+                    mediaData = if (viewOnceOpened) null else dec.optString("mediaData", "").ifEmpty {
+                        dec.optString("image", "").ifEmpty { dec.optString("audio", "") }
+                    }.ifEmpty { null },
+                    replyToKey = dec.optString("replyToKey", "").ifEmpty { null },
+                    replyToText = dec.optString("replyToText", "").ifEmpty { null },
+                    edited = dec.optBoolean("edited", false),
+                    expiresAt = expiresAt,
+                    reactions = reactions,
+                    audioDurationMs = dec.optLong("audioDurationMs", 0L),
+                    viewOnce = dec.optBoolean("viewOnce", false),
+                    viewOnceSeconds = dec.optInt("viewOnceSeconds", 0),
+                    viewOnceOpened = viewOnceOpened
                 )
+                decryptedMessageCache[cacheKey] = signature to msg
+                list.add(msg)
             }
         } catch (e: Exception) {
             lastError = "Parse messages error: ${e.localizedMessage ?: e.javaClass.simpleName}"
