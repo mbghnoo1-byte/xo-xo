@@ -123,6 +123,8 @@ fun HiddenChatScreen(
     var editingMsg by remember { mutableStateOf<ChatMessage?>(null) }
     var selectedMsg by remember { mutableStateOf<ChatMessage?>(null) }
     var viewingImageB64 by remember { mutableStateOf<String?>(null) }
+    var viewingViewOnceMsg by remember { mutableStateOf<ChatMessage?>(null) }
+    var speakerOn by remember { mutableStateOf(false) }
     var viewingProfile by remember { mutableStateOf<ChatUser?>(null) }
 
     var showEmojiDrawer by remember { mutableStateOf(false) }
@@ -526,7 +528,13 @@ fun HiddenChatScreen(
                                     }
                                 },
                                 onPlayAudio = { playAudio(msg) },
-                                onOpenImage = { viewingImageB64 = msg.mediaData },
+                                onOpenImage = {
+                                    if (msg.viewOnce) {
+                                        if (!msg.viewOnceOpened) viewingViewOnceMsg = msg
+                                    } else {
+                                        viewingImageB64 = msg.mediaData
+                                    }
+                                },
                                 onAvatarClick = { if (peer != null) viewingProfile = peer },
                                 onClick = { selectedMsg = msg }
                             )
@@ -636,8 +644,23 @@ fun HiddenChatScreen(
                     ) {
                         IconButton(
                             onClick = {
+                                if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO)
+                                    != PackageManager.PERMISSION_GRANTED
+                                ) {
+                                    audioPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                    return@IconButton
+                                }
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                scope.launch { FirebaseRestClient.startCallSignal(myUid, prefs.username, roomId) }
+                                val am = context.getSystemService(android.content.Context.AUDIO_SERVICE) as? android.media.AudioManager
+                                am?.mode = android.media.AudioManager.MODE_IN_COMMUNICATION
+                                am?.isSpeakerphoneOn = speakerOn
+                                scope.launch {
+                                    FirebaseRestClient.startCallSignal(myUid, prefs.username, roomId)
+                                    FirebaseRestClient.lastError?.let { err ->
+                                        Toast.makeText(context, err, Toast.LENGTH_LONG).show()
+                                    }
+                                    syncNow()
+                                }
                             },
                             modifier = Modifier.size(36.dp)
                         ) {
@@ -721,19 +744,78 @@ fun HiddenChatScreen(
             }
 
             if (incomingCall != null) {
+                val callFrom = incomingCall?.optString("from", "") ?: ""
+                val callName = incomingCall?.optString("name", "") ?: ""
+                val callStatus = incomingCall?.optString("status", "ringing") ?: "ringing"
+                val isIncomingRinging = callStatus == "ringing" && callFrom != myUid
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 12.dp, vertical = 4.dp)
                         .clip(RoundedCornerShape(16.dp))
                         .background(Color(0xFF064E3B).copy(alpha = 0.94f))
-                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(if (isArabic) "مكالمة صوتية نشطة" else "Voice call active", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                    TextButton(onClick = { scope.launch { FirebaseRestClient.endCallSignal(roomId); syncNow() } }) {
-                        Text(if (isArabic) "إنهاء" else "End", color = Color(0xFFFCA5A5))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            if (isIncomingRinging) {
+                                if (isArabic) "مكالمة واردة: $callName" else "Incoming call: $callName"
+                            } else if (callStatus == "ringing") {
+                                if (isArabic) "جاري الاتصال..." else "Calling..."
+                            } else {
+                                if (isArabic) "مكالمة صوتية نشطة" else "Voice call active"
+                            },
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp
+                        )
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (isIncomingRinging) {
+                            TextButton(onClick = {
+                                if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO)
+                                    != PackageManager.PERMISSION_GRANTED
+                                ) {
+                                    audioPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                    return@TextButton
+                                }
+                                val am = context.getSystemService(android.content.Context.AUDIO_SERVICE) as? android.media.AudioManager
+                                am?.mode = android.media.AudioManager.MODE_IN_COMMUNICATION
+                                am?.isSpeakerphoneOn = speakerOn
+                                scope.launch {
+                                    FirebaseRestClient.updateCallStatus(roomId, "active")
+                                    syncNow()
+                                }
+                            }) {
+                                Text(if (isArabic) "رد" else "Accept", color = Color(0xFF34D399), fontWeight = FontWeight.Bold)
+                            }
+                        } else {
+                            IconButton(onClick = {
+                                speakerOn = !speakerOn
+                                val am = context.getSystemService(android.content.Context.AUDIO_SERVICE) as? android.media.AudioManager
+                                am?.isSpeakerphoneOn = speakerOn
+                            }, modifier = Modifier.size(32.dp)) {
+                                Icon(
+                                    if (speakerOn) Icons.Rounded.VolumeUp else Icons.Rounded.VolumeDown,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                        TextButton(onClick = {
+                            val am = context.getSystemService(android.content.Context.AUDIO_SERVICE) as? android.media.AudioManager
+                            am?.isSpeakerphoneOn = false
+                            am?.mode = android.media.AudioManager.MODE_NORMAL
+                            scope.launch {
+                                FirebaseRestClient.endCallSignal(roomId)
+                                syncNow()
+                            }
+                        }) {
+                            Text(if (isArabic) "إنهاء" else "End", color = Color(0xFFFCA5A5))
+                        }
                     }
                 }
             }
@@ -1136,6 +1218,58 @@ fun HiddenChatScreen(
     }
 
     // Full-screen Image Viewer
+    viewingViewOnceMsg?.let { voMsg ->
+        var remainingSec by remember(voMsg.fbKey) { mutableIntStateOf(voMsg.viewOnceSeconds) }
+        fun closeAndLock() {
+            val target = viewingViewOnceMsg ?: return
+            viewingViewOnceMsg = null
+            scope.launch {
+                FirebaseRestClient.markViewOnceOpened(target, roomId, roomKey)
+                syncNow()
+            }
+        }
+        if (voMsg.viewOnceSeconds > 0) {
+            LaunchedEffect(voMsg.fbKey) {
+                while (remainingSec > 0) {
+                    delay(1000L)
+                    remainingSec -= 1
+                }
+                closeAndLock()
+            }
+        }
+        Dialog(onDismissRequest = { closeAndLock() }) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.95f))
+                    .clickable { closeAndLock() },
+                contentAlignment = Alignment.Center
+            ) {
+                val bmp = remember(voMsg.mediaData) { decodeBase64Bitmap(voMsg.mediaData) }
+                if (bmp != null) {
+                    Image(
+                        bitmap = bmp.asImageBitmap(),
+                        contentDescription = null,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxSize().padding(16.dp)
+                    )
+                }
+                if (voMsg.viewOnceSeconds > 0) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(20.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(Color.Black.copy(alpha = 0.7f))
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                    ) {
+                        Text("${remainingSec}s", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    }
+                }
+            }
+        }
+    }
+
     viewingImageB64?.let { data ->
         val bmp = remember(data) { decodeBase64Bitmap(data) }
         Dialog(onDismissRequest = { viewingImageB64 = null }) {
@@ -1395,20 +1529,50 @@ private fun MessageBubble(
                     }
                     when (msg.type) {
                         "image" -> {
-                            val bmp = remember(msg.mediaData) { decodeBase64Bitmap(msg.mediaData) }
-                            if (bmp != null) {
-                                Image(
-                                    bitmap = bmp.asImageBitmap(),
-                                    contentDescription = null,
-                                    contentScale = ContentScale.Crop,
+                            if (msg.viewOnce) {
+                                Row(
                                     modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(175.dp)
                                         .clip(RoundedCornerShape(12.dp))
-                                        .clickable(onClick = onOpenImage)
-                                )
+                                        .background(Color.Black.copy(alpha = 0.25f))
+                                        .clickable(enabled = !msg.viewOnceOpened, onClick = onOpenImage)
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        if (msg.viewOnceOpened) Icons.Rounded.Lock else Icons.Rounded.VisibilityOff,
+                                        contentDescription = null,
+                                        tint = if (msg.viewOnceOpened) Color(0xFF94A3B8) else palette.accent,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        if (msg.viewOnceOpened) {
+                                            if (isArabic) "تم عرض الصورة" else "Photo opened"
+                                        } else {
+                                            val suffix = if (msg.viewOnceSeconds > 0) " (${msg.viewOnceSeconds}s)" else ""
+                                            (if (isArabic) "صورة — عرض مرة واحدة" else "Photo — View Once") + suffix
+                                        },
+                                        color = if (msg.viewOnceOpened) Color(0xFF94A3B8) else Color.White,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
                             } else {
-                                AppleEmojiText(msg.text, color = Color.White, fontSize = 14.sp)
+                                val bmp = remember(msg.mediaData) { decodeBase64Bitmap(msg.mediaData) }
+                                if (bmp != null) {
+                                    Image(
+                                        bitmap = bmp.asImageBitmap(),
+                                        contentDescription = null,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(175.dp)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .clickable(onClick = onOpenImage)
+                                    )
+                                } else {
+                                    AppleEmojiText(msg.text, color = Color.White, fontSize = 14.sp)
+                                }
                             }
                         }
                         "audio" -> {
