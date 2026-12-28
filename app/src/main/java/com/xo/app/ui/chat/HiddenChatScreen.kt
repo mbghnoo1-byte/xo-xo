@@ -191,6 +191,7 @@ fun HiddenChatScreen(
         roomOwnerId = meta.ownerId
         val derivedKey = com.xo.app.crypto.BondCrypto.deriveRoomKey(roomPin, meta.salt)
         roomKey = derivedKey
+        roomReady = true
         val banned = FirebaseRestClient.fetchBannedUsers(roomId)
         if (banned.contains(myUid)) {
             onQuickHide()
@@ -217,30 +218,78 @@ fun HiddenChatScreen(
         else messages.filter { it.text.contains(searchQuery, ignoreCase = true) }
     }
 
-    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
-        if (uri != null) {
-            scope.launch {
+    var showGallerySheet by remember { mutableStateOf(false) }
+    var roomReady by remember(roomId) { mutableStateOf(false) }
+
+    val audioPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (!granted) {
+            Toast.makeText(
+                context,
+                if (isArabic) "يرجى منح صلاحية المايكروفون" else "Please grant microphone permission",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+    }
+
+    suspend fun ensureRoomKeyReady(): javax.crypto.spec.SecretKeySpec {
+        if (!roomReady) {
+            val meta = FirebaseRestClient.getOrCreateRoomMeta(roomId, roomPin, myUid)
+            roomOwnerId = meta.ownerId
+            val derived = com.xo.app.crypto.BondCrypto.deriveRoomKey(roomPin, meta.salt)
+            roomKey = derived
+            roomReady = true
+            return derived
+        }
+        return roomKey
+    }
+
+    fun sendGalleryPhotos(uris: List<Uri>, viewOnce: Boolean, viewOnceSeconds: Int) {
+        scope.launch {
+            val key = ensureRoomKeyReady()
+            var sentAny = false
+            uris.forEach { uri ->
                 val b64 = compressUriToBase64(context, uri, 960, 72)
                 if (b64 != null) {
                     val now = System.currentTimeMillis()
-                    FirebaseRestClient.sendMessageWithKey(
+                    val ok = FirebaseRestClient.sendMessageWithKey(
                         ChatMessage(
                             fbKey = "",
                             from = myUid,
                             senderName = prefs.username,
-                            text = if (isArabic) "صورة" else "Photo",
+                            text = if (viewOnce) {
+                                if (isArabic) "صورة — عرض مرة واحدة" else "Photo — View Once"
+                            } else {
+                                if (isArabic) "صورة" else "Photo"
+                            },
                             time = now,
                             type = "image",
                             mediaData = b64,
-                            expiresAt = if (disappearSec > 0) now + disappearSec * 1000L else 0L
+                            expiresAt = if (disappearSec > 0) now + disappearSec * 1000L else 0L,
+                            viewOnce = viewOnce,
+                            viewOnceSeconds = viewOnceSeconds
                         ),
                         roomId,
-                        roomKey
+                        key
                     )
-                    syncNow()
+                    if (!ok) {
+                        Toast.makeText(
+                            context,
+                            FirebaseRestClient.lastError ?: (if (isArabic) "فشل إرسال الصورة" else "Failed to send photo"),
+                            Toast.LENGTH_LONG
+                        ).show()
+                    } else {
+                        sentAny = true
+                    }
                 }
             }
+            if (sentAny) syncNow()
         }
+    }
+
+    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
+        if (uri != null) sendGalleryPhotos(listOf(uri), false, 0)
     }
 
     fun sendText() {
@@ -254,9 +303,10 @@ fun HiddenChatScreen(
         editingMsg = null
         replyTo = null
         scope.launch {
+            val key = ensureRoomKeyReady()
             FirebaseRestClient.setTyping(myUid, false, roomId)
-            if (editTarget != null) {
-                FirebaseRestClient.editMessageWithKey(editTarget, text, roomId, roomKey)
+            val ok = if (editTarget != null) {
+                FirebaseRestClient.editMessageWithKey(editTarget, text, roomId, key)
             } else {
                 val now = System.currentTimeMillis()
                 FirebaseRestClient.sendMessageWithKey(
@@ -272,17 +322,31 @@ fun HiddenChatScreen(
                         expiresAt = if (disappearSec > 0) now + disappearSec * 1000L else 0L
                     ),
                     roomId,
-                    roomKey
+                    key
                 )
             }
-            syncNow()
-            if (displayedMessages.isNotEmpty()) {
-                listState.animateScrollToItem(displayedMessages.size - 1)
+            if (!ok) {
+                Toast.makeText(
+                    context,
+                    FirebaseRestClient.lastError ?: (if (isArabic) "فشل إرسال الرسالة" else "Failed to send message"),
+                    Toast.LENGTH_LONG
+                ).show()
+            } else {
+                syncNow()
+                if (displayedMessages.isNotEmpty()) {
+                    listState.animateScrollToItem(displayedMessages.size - 1)
+                }
             }
         }
     }
 
     fun toggleRecording() {
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            audioPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            return
+        }
         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
         if (!isRecording) {
             try {
@@ -820,7 +884,7 @@ fun HiddenChatScreen(
                         maxLines = 3,
                         modifier = Modifier.weight(1f)
                     )
-                    IconButton(onClick = { imagePicker.launch("image/*") }, modifier = Modifier.size(38.dp)) {
+                    IconButton(onClick = { showGallerySheet = true }, modifier = Modifier.size(38.dp)) {
                         Icon(Icons.Rounded.AttachFile, contentDescription = null, tint = Color(0xFF94A3B8))
                     }
                 }
@@ -859,6 +923,19 @@ fun HiddenChatScreen(
                 }
             }
         }
+    }
+
+    if (showGallerySheet) {
+        InAppGallerySheet(
+            isArabic = isArabic,
+            accent = palette.accent,
+            onDismiss = { showGallerySheet = false },
+            onFallbackPicker = { imagePicker.launch("image/*") },
+            onCameraClick = { imagePicker.launch("image/*") },
+            onSendSelected = { uris, viewOnce, viewOnceSeconds ->
+                sendGalleryPhotos(uris, viewOnce, viewOnceSeconds)
+            }
+        )
     }
 
     // Message Action Dialog (iOS Reactions + Reply/Edit/Pin/Delete)
