@@ -9,6 +9,8 @@ on:
 jobs:
   build-apk:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
 
     steps:
       - name: Checkout repository
@@ -26,9 +28,20 @@ jobs:
       - name: Build Debug APK
         run: ./gradlew assembleDebug --no-daemon
 
+      - name: Prepare XO.apk
+        run: cp app/build/outputs/apk/debug/app-debug.apk XO.apk
+
       - name: Upload Native Debug APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: XO-native-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: XO.apk
           retention-days: 30
+
+      - name: Publish XO.apk to GitHub Release (latest)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: XO Latest APK
+          make_latest: true
+          files: XO.apk
