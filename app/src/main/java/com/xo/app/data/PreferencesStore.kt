@@ -58,6 +58,9 @@ class PreferencesStore(context: Context) {
         get() = prefs.getString("room_id", null)?.ifBlank { null }
             ?: BondCrypto.sha256RoomId(currentRoomPin)
 
+    val hasEnteredRoom: Boolean
+        get() = prefs.contains("room_id")
+
     var chatThemeId: String
         get() = prefs.getString("chat_theme", ChatThemePalette.TELEGRAM.id) ?: ChatThemePalette.TELEGRAM.id
         set(value) = prefs.edit().putString("chat_theme", value).apply()

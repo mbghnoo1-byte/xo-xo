@@ -540,8 +540,7 @@ private fun XoBoardGame(
                                     )
                                     .border(if (isWinCell) 2.dp else 1.dp, borderColor, RoundedCornerShape(18.dp))
                                     .clip(RoundedCornerShape(18.dp))
-                                .clip(RoundedCornerShape(16.dp))
-                                .clickable { play(idx) },
+                                    .clickable { play(idx) },
                                 contentAlignment = Alignment.Center
                             ) {
                                 AnimatedContent(

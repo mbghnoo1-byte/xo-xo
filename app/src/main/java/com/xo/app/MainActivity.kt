@@ -194,6 +194,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun syncFcmToken(prefs: PreferencesStore) {
+        if (!prefs.hasEnteredRoom) return
         try {
             FirebaseMessaging.getInstance().token.addOnCompleteListener { task ->
                 if (task.isSuccessful) {

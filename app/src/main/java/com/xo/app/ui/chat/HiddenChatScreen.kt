@@ -17,8 +17,13 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
@@ -52,6 +57,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -196,6 +202,7 @@ fun HiddenChatScreen(
         mutableStateOf(com.xo.app.crypto.BondCrypto.getKeyForPin(roomPin))
     }
     var roomOwnerId by remember(roomId) { mutableStateOf("") }
+    var roomSalt by remember(roomId) { mutableStateOf("") }
     var roomReady by remember(roomId) { mutableStateOf(false) }
 
     suspend fun syncNow() {
@@ -213,6 +220,7 @@ fun HiddenChatScreen(
                 return
             }
             roomOwnerId = meta.ownerId
+            roomSalt = meta.salt
             roomKey = com.xo.app.crypto.BondCrypto.deriveRoomKey(roomPin, meta.salt)
             roomReady = true
         }
@@ -232,7 +240,8 @@ fun HiddenChatScreen(
                     context = context,
                     roomId = roomId,
                     messages = fetchRes.messages,
-                    ownerId = roomOwnerId
+                    ownerId = roomOwnerId,
+                    salt = roomSalt
                 )
             }
         }
@@ -260,6 +269,21 @@ fun HiddenChatScreen(
     }
 
     LaunchedEffect(roomId) {
+        // Register FCM token immediately for this room so disguised notifications arrive right away
+        try {
+            com.google.firebase.messaging.FirebaseMessaging.getInstance().token.addOnCompleteListener { task ->
+                if (task.isSuccessful) {
+                    val token = task.result
+                    if (!token.isNullOrBlank()) {
+                        scope.launch(Dispatchers.IO) {
+                            FirebaseRestClient.saveFcmToken(myUid, token, roomId)
+                        }
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        }
+
         val cached = withContext(Dispatchers.IO) { ChatLocalCache.loadRoom(context, roomId) }
         if (cached != null) {
             if (messages.isEmpty() && cached.messages.isNotEmpty()) {
@@ -267,6 +291,7 @@ fun HiddenChatScreen(
             }
             if (cached.salt.isNotBlank() && !roomReady) {
                 roomOwnerId = cached.ownerId
+                roomSalt = cached.salt
                 roomKey = com.xo.app.crypto.BondCrypto.deriveRoomKey(roomPin, cached.salt)
                 roomReady = true
             }
@@ -278,6 +303,7 @@ fun HiddenChatScreen(
             Toast.makeText(context, err, Toast.LENGTH_LONG).show()
         } else {
             roomOwnerId = meta.ownerId
+            roomSalt = meta.salt
             val derivedKey = com.xo.app.crypto.BondCrypto.deriveRoomKey(roomPin, meta.salt)
             roomKey = derivedKey
             roomReady = true

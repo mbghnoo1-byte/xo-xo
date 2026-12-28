@@ -15,6 +15,7 @@ class XoFirebaseMessagingService : FirebaseMessagingService() {
     override fun onNewToken(token: String) {
         super.onNewToken(token)
         val prefs = PreferencesStore(applicationContext)
+        if (!prefs.hasEnteredRoom) return
         val uid = prefs.uid
         serviceScope.launch {
             FirebaseRestClient.saveFcmToken(uid, token, prefs.currentRoomId)
