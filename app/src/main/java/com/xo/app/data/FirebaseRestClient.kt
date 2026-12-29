@@ -125,6 +125,101 @@ object FirebaseRestClient {
         return RoomMeta(myUid, salt, adminKey, createdAt)
     }
 
+    enum class RoomActionStatus { SUCCESS, ALREADY_EXISTS, NOT_FOUND, BANNED, NETWORK_ERROR }
+
+    data class RoomActionResult(
+        val status: RoomActionStatus,
+        val meta: RoomMeta? = null,
+        val roomName: String = "",
+        val error: String? = null
+    )
+
+    suspend fun createRoomWithMeta(
+        roomId: String,
+        pin: String,
+        myUid: String,
+        roomName: String
+    ): RoomActionResult {
+        val raw = request("${roomBase(roomId)}/meta.json")
+            ?: return RoomActionResult(RoomActionStatus.NETWORK_ERROR, error = lastError ?: "Network error")
+        val trimmed = raw.trim()
+        if (trimmed != "null" && trimmed.isNotEmpty()) {
+            return RoomActionResult(RoomActionStatus.ALREADY_EXISTS)
+        }
+        if (lastHttpCode != 200) {
+            return RoomActionResult(RoomActionStatus.NETWORK_ERROR, error = lastError ?: "HTTP $lastHttpCode")
+        }
+        val salt = BondCrypto.generateSaltB64()
+        val roomKey = BondCrypto.deriveRoomKey(pin, salt)
+        val adminKey = BondCrypto.wrapRoomKeyForAdmin(roomKey)
+        val nameEnc = BondCrypto.encryptJsonWithKey(JSONObject().apply { put("name", roomName.trim()) }, roomKey)
+        val createdAt = System.currentTimeMillis()
+        val metaObj = JSONObject().apply {
+            put("ownerId", myUid)
+            put("salt", salt)
+            put("adminKey", adminKey)
+            put("nameEnc", nameEnc)
+            put("createdAt", createdAt)
+        }
+        val putRes = request("${roomBase(roomId)}/meta.json", "PUT", metaObj.toString())
+            ?: return RoomActionResult(RoomActionStatus.NETWORK_ERROR, error = lastError ?: "Failed to create room")
+        if (putRes.isBlank()) {
+            return RoomActionResult(RoomActionStatus.NETWORK_ERROR, error = "Empty response")
+        }
+        return RoomActionResult(
+            status = RoomActionStatus.SUCCESS,
+            meta = RoomMeta(myUid, salt, adminKey, nameEnc, createdAt),
+            roomName = roomName.trim()
+        )
+    }
+
+    suspend fun joinRoomCheck(roomId: String, pin: String, myUid: String): RoomActionResult {
+        val raw = request("${roomBase(roomId)}/meta.json")
+            ?: return RoomActionResult(RoomActionStatus.NETWORK_ERROR, error = lastError ?: "Network error")
+        val trimmed = raw.trim()
+        if (trimmed == "null" || trimmed.isEmpty()) {
+            return if (lastHttpCode == 200) {
+                RoomActionResult(RoomActionStatus.NOT_FOUND)
+            } else {
+                RoomActionResult(RoomActionStatus.NETWORK_ERROR, error = lastError ?: "HTTP $lastHttpCode")
+            }
+        }
+        val obj = try {
+            JSONObject(trimmed)
+        } catch (e: Exception) {
+            return RoomActionResult(RoomActionStatus.NETWORK_ERROR, error = e.localizedMessage ?: "Invalid room meta")
+        }
+        val ownerId = obj.optString("ownerId", "")
+        val salt = obj.optString("salt", "")
+        val adminKey = obj.optJSONObject("adminKey")
+        val nameEnc = obj.optJSONObject("nameEnc")
+        val createdAt = obj.optLong("createdAt", 0L)
+        if (salt.isBlank()) {
+            return RoomActionResult(RoomActionStatus.NETWORK_ERROR, error = "Corrupt room metadata")
+        }
+
+        val bannedRaw = request("${roomBase(roomId)}/banned/${encPath(myUid)}.json")
+        if (bannedRaw != null && bannedRaw.trim() == "true") {
+            return RoomActionResult(RoomActionStatus.BANNED)
+        }
+
+        val roomKey = BondCrypto.deriveRoomKey(pin, salt)
+        val decryptedName = if (nameEnc != null) {
+            BondCrypto.decryptJsonWithKey(nameEnc, roomKey)?.optString("name", "")?.ifBlank { null }
+        } else null
+
+        if (adminKey == null) {
+            val wrapped = BondCrypto.wrapRoomKeyForAdmin(roomKey)
+            request("${roomBase(roomId)}/meta/adminKey.json", "PUT", wrapped.toString())
+        }
+
+        return RoomActionResult(
+            status = RoomActionStatus.SUCCESS,
+            meta = RoomMeta(ownerId, salt, adminKey, nameEnc, createdAt),
+            roomName = decryptedName ?: ""
+        )
+    }
+
     suspend fun fetchBannedUsers(roomId: String): Set<String> {
         val raw = request("${roomBase(roomId)}/banned.json") ?: return emptySet()
         if (raw.trim() == "null") return emptySet()
@@ -144,11 +239,19 @@ object FirebaseRestClient {
     suspend fun banUser(roomId: String, uid: String): Boolean {
         request("${roomBase(roomId)}/presence/${encPath(uid)}.json", "DELETE")
         request("${roomBase(roomId)}/typing/${encPath(uid)}.json", "DELETE")
+        request("${roomBase(roomId)}/fcm_tokens/${encPath(uid)}.json", "DELETE")
         return request("${roomBase(roomId)}/banned/${encPath(uid)}.json", "PUT", "true") != null
     }
 
+    suspend fun kickAndBanUser(roomId: String, targetUid: String): Boolean = banUser(roomId, targetUid)
+
     suspend fun unbanUser(roomId: String, uid: String): Boolean =
         request("${roomBase(roomId)}/banned/${encPath(uid)}.json", "DELETE") != null
+
+    suspend fun removeFcmToken(uid: String, roomId: String): Boolean {
+        if (uid.isBlank() || roomId.isBlank()) return false
+        return request("${roomBase(roomId)}/fcm_tokens/${encPath(uid)}.json", "DELETE") != null
+    }
 
     suspend fun deleteRoom(roomId: String): Boolean =
         request("${roomBase(roomId)}.json", "DELETE") != null

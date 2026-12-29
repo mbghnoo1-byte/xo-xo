@@ -1144,7 +1144,7 @@ private fun SettingsScreen(
                         tapCount = 0
                         firstTapWindowMs = 0L
                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        showPinDialog = true
+                        onUnlockSecretChat()
                     }
                 }
                 .padding(vertical = 12.dp)

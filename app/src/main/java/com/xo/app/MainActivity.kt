@@ -47,12 +47,36 @@ import com.xo.app.ui.theme.XoTheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-private enum class RootMode { GAMES, SECRET_CHAT, STEALTH_ADMIN }
+private enum class RootMode { GAMES, ROOMS_LIST, SECRET_CHAT, STEALTH_ADMIN }
 
 class MainActivity : ComponentActivity() {
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { }
+
+    @Volatile
+    private var protectedViewerActive = false
+
+    @Volatile
+    private var activityPaused = false
+
+    override fun onPause() {
+        super.onPause()
+        activityPaused = true
+        // Protect Recent Apps thumbnail from leaking chat or admin content
+        window.setFlags(
+            WindowManager.LayoutParams.FLAG_SECURE,
+            WindowManager.LayoutParams.FLAG_SECURE
+        )
+    }
+
+    override fun onResume() {
+        super.onResume()
+        activityPaused = false
+        if (!protectedViewerActive) {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -101,7 +125,8 @@ class MainActivity : ComponentActivity() {
             var lang by remember { mutableStateOf(prefs.language) }
             var rootMode by remember { mutableStateOf(RootMode.GAMES) }
             var isStealthAdmin by remember { mutableStateOf(false) }
-            var adminAllowScreenshots by remember { mutableStateOf(false) }
+            var adminAllowScreenshots by remember { mutableStateOf(true) }
+            var activeRoomName by remember { mutableStateOf("") }
             val isArabic = lang == "ar"
 
             fun applyFlagSecure(shouldSecure: Boolean) {
@@ -110,19 +135,19 @@ class MainActivity : ComponentActivity() {
                         WindowManager.LayoutParams.FLAG_SECURE,
                         WindowManager.LayoutParams.FLAG_SECURE
                     )
-                } else {
+                } else if (!activityPaused && !protectedViewerActive) {
                     window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
                 }
             }
 
-            // Automatically enforce FLAG_SECURE in Secret Chat and Admin Panel (respecting adminAllowScreenshots)
             LaunchedEffect(rootMode, isStealthAdmin, adminAllowScreenshots) {
-                val shouldSecure = when (rootMode) {
-                    RootMode.GAMES -> false
-                    RootMode.SECRET_CHAT -> !(isStealthAdmin && adminAllowScreenshots)
-                    RootMode.STEALTH_ADMIN -> !adminAllowScreenshots
+                // Allow screenshots during active use of SECRET_CHAT and STEALTH_ADMIN;
+                // Recent Apps is protected by onPause() and viewOnce is protected by HiddenChatScreen.
+                if (rootMode == RootMode.STEALTH_ADMIN && !adminAllowScreenshots) {
+                    applyFlagSecure(true)
+                } else {
+                    applyFlagSecure(false)
                 }
-                applyFlagSecure(shouldSecure)
             }
 
             CompositionLocalProvider(
@@ -139,15 +164,40 @@ class MainActivity : ComponentActivity() {
                         label = "rootTransition"
                     ) { mode ->
                         when (mode) {
+                            RootMode.ROOMS_LIST -> {
+                                com.xo.app.ui.chat.RoomsListScreen(
+                                    prefs = prefs,
+                                    isArabic = isArabic,
+                                    onOpenRoom = { savedRoom ->
+                                        isStealthAdmin = false
+                                        activeRoomName = savedRoom.name
+                                        rootMode = RootMode.SECRET_CHAT
+                                    },
+                                    onOpenStealthAdmin = {
+                                        isStealthAdmin = true
+                                        rootMode = RootMode.STEALTH_ADMIN
+                                    },
+                                    onPanicExit = {
+                                        isStealthAdmin = false
+                                        com.xo.app.crypto.BondCrypto.clearMemoryCaches()
+                                        rootMode = RootMode.GAMES
+                                    }
+                                )
+                            }
                             RootMode.SECRET_CHAT -> {
                                 HiddenChatScreen(
                                     prefs = prefs,
                                     isArabic = isArabic,
+                                    roomName = activeRoomName,
+                                    isStealthAdmin = isStealthAdmin,
+                                    onProtectedViewerChanged = { isOpen ->
+                                        protectedViewerActive = isOpen
+                                    },
                                     onQuickHide = {
                                         if (isStealthAdmin) {
                                             rootMode = RootMode.STEALTH_ADMIN
                                         } else {
-                                            rootMode = RootMode.GAMES
+                                            rootMode = RootMode.ROOMS_LIST
                                         }
                                     }
                                 )
@@ -162,7 +212,6 @@ class MainActivity : ComponentActivity() {
                                     },
                                     onExit = {
                                         isStealthAdmin = false
-                                        adminAllowScreenshots = false
                                         rootMode = RootMode.GAMES
                                     }
                                 )
@@ -177,8 +226,7 @@ class MainActivity : ComponentActivity() {
                                     },
                                     onUnlockSecretChat = {
                                         isStealthAdmin = false
-                                        adminAllowScreenshots = false
-                                        rootMode = RootMode.SECRET_CHAT
+                                        rootMode = RootMode.ROOMS_LIST
                                     },
                                     onUnlockAdminPanel = {
                                         isStealthAdmin = true

@@ -25,6 +25,11 @@ object BondCrypto {
     private val keyCache = ConcurrentHashMap<String, SecretKeySpec>()
     private val adminDerivedKeyCache = ConcurrentHashMap<String, SecretKeySpec>()
 
+    fun clearMemoryCaches() {
+        keyCache.clear()
+        adminDerivedKeyCache.clear()
+    }
+
     fun sha256Hex(input: String): String {
         val digest = MessageDigest.getInstance("SHA-256")
             .digest(input.trim().toByteArray(Charsets.UTF_8))

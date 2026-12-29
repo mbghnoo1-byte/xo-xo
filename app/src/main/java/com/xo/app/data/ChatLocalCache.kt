@@ -130,3 +130,12 @@ object ChatLocalCache {
         }
     }
 }
+
+fun deleteRoomLocalCache(context: Context, roomId: String) {
+    if (roomId.isBlank()) return
+    try {
+        val safeId = roomId.replace(Regex("[^a-zA-Z0-9_-]"), "_")
+        File(context.filesDir, "xo_room_cache_$safeId.json").delete()
+    } catch (_: Exception) {
+    }
+}

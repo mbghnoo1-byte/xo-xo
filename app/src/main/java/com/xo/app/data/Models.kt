@@ -44,7 +44,18 @@ data class RoomMeta(
     val ownerId: String = "",
     val salt: String = "",
     val adminKey: JSONObject? = null,
+    val nameEnc: JSONObject? = null,
     val createdAt: Long = 0L
+)
+
+data class SavedRoom(
+    val roomId: String,
+    val name: String,
+    val ownerId: String = "",
+    val lastMessage: String = "",
+    val lastTimestamp: Long = 0L,
+    val isOwner: Boolean = false,
+    val secretPinOrKey: String = ""
 )
 
 data class MessagesFetchResult(

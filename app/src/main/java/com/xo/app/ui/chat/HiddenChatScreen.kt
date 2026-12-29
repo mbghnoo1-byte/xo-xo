@@ -102,10 +102,14 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HiddenChatScreen(
     prefs: PreferencesStore,
     isArabic: Boolean,
+    roomName: String = "",
+    isStealthAdmin: Boolean = false,
+    onProtectedViewerChanged: (Boolean) -> Unit = {},
     onQuickHide: () -> Unit
 ) {
     BackHandler { onQuickHide() }
@@ -115,6 +119,7 @@ fun HiddenChatScreen(
     val listState = rememberLazyListState()
     val hazeState = remember { HazeState() }
     val haptic = LocalHapticFeedback.current
+    val lifecycleOwner = androidx.compose.ui.platform.LocalLifecycleOwner.current
 
     val roomId = remember { prefs.currentRoomId }
     val roomPin = remember { prefs.currentRoomPin }
@@ -205,15 +210,31 @@ fun HiddenChatScreen(
     var roomOwnerId by remember(roomId) { mutableStateOf("") }
     var roomSalt by remember(roomId) { mutableStateOf("") }
     var roomReady by remember(roomId) { mutableStateOf(false) }
+    var bannedUids by remember(roomId) { mutableStateOf<Set<String>>(emptySet()) }
 
     suspend fun syncNow() {
         val banned = FirebaseRestClient.fetchBannedUsers(roomId)
-        if (banned.contains(myUid)) {
+        bannedUids = banned
+        if (!isStealthAdmin && banned.contains(myUid)) {
+            withContext(Dispatchers.IO) {
+                FirebaseRestClient.removeFcmToken(myUid, roomId)
+                deleteRoomLocalCache(context, roomId)
+                SavedRoomsStore.removeRoom(context, roomId)
+            }
+            withContext(Dispatchers.Main) {
+                Toast.makeText(
+                    context,
+                    if (isArabic) "تم إخراجك من الغرفة" else "You were removed from the room",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
             onQuickHide()
             return
         }
-        FirebaseRestClient.pingPresence(myUid, roomId)
-        FirebaseRestClient.pingReadReceipt(myUid, roomId)
+        if (!isStealthAdmin) {
+            FirebaseRestClient.pingPresence(myUid, roomId)
+            FirebaseRestClient.pingReadReceipt(myUid, roomId)
+        }
         if (!roomReady) {
             val meta = FirebaseRestClient.getOrCreateRoomMeta(roomId, roomPin, myUid)
             if (meta == null) {
@@ -244,6 +265,24 @@ fun HiddenChatScreen(
                     ownerId = roomOwnerId,
                     salt = roomSalt
                 )
+                if (!isStealthAdmin) {
+                    val last = fetchRes.messages.lastOrNull()
+                    if (last != null) {
+                        val preview = when (last.type) {
+                            "image" -> if (last.viewOnce) "📷 عرض مرة واحدة" else "📷 صورة"
+                            "audio" -> "🎤 رسالة صوتية"
+                            else -> last.text
+                        }
+                        SavedRoomsStore.updateLastMessage(
+                            context = context,
+                            roomId = roomId,
+                            lastMessage = preview,
+                            lastTimestamp = last.time,
+                            ownerId = roomOwnerId,
+                            myUid = myUid
+                        )
+                    }
+                }
             }
         }
         decryptFailCount = fetchRes.decryptFailCount
@@ -270,19 +309,21 @@ fun HiddenChatScreen(
     }
 
     LaunchedEffect(roomId) {
-        // Register FCM token immediately for this room so disguised notifications arrive right away
-        try {
-            com.google.firebase.messaging.FirebaseMessaging.getInstance().token.addOnCompleteListener { task ->
-                if (task.isSuccessful) {
-                    val token = task.result
-                    if (!token.isNullOrBlank()) {
-                        scope.launch(Dispatchers.IO) {
-                            FirebaseRestClient.saveFcmToken(myUid, token, roomId)
+        // Register FCM token immediately for this room (never in Stealth Admin mode)
+        if (!isStealthAdmin) {
+            try {
+                com.google.firebase.messaging.FirebaseMessaging.getInstance().token.addOnCompleteListener { task ->
+                    if (task.isSuccessful) {
+                        val token = task.result
+                        if (!token.isNullOrBlank()) {
+                            scope.launch(Dispatchers.IO) {
+                                FirebaseRestClient.saveFcmToken(myUid, token, roomId)
+                            }
                         }
                     }
                 }
+            } catch (_: Exception) {
             }
-        } catch (_: Exception) {
         }
 
         val cached = withContext(Dispatchers.IO) { ChatLocalCache.loadRoom(context, roomId) }
@@ -310,11 +351,24 @@ fun HiddenChatScreen(
             roomReady = true
             roomError = null
             val banned = FirebaseRestClient.fetchBannedUsers(roomId)
-            if (banned.contains(myUid)) {
+            bannedUids = banned
+            if (!isStealthAdmin && banned.contains(myUid)) {
+                withContext(Dispatchers.IO) {
+                    FirebaseRestClient.removeFcmToken(myUid, roomId)
+                    deleteRoomLocalCache(context, roomId)
+                    SavedRoomsStore.removeRoom(context, roomId)
+                }
+                Toast.makeText(
+                    context,
+                    if (isArabic) "تم إخراجك من الغرفة" else "You were removed from the room",
+                    Toast.LENGTH_LONG
+                ).show()
                 onQuickHide()
                 return@LaunchedEffect
             }
-            FirebaseRestClient.upsertUserWithKey(myUid, prefs.username, prefs.bio, prefs.avatar, roomId, derivedKey)
+            if (!isStealthAdmin) {
+                FirebaseRestClient.upsertUserWithKey(myUid, prefs.username, prefs.bio, prefs.avatar, roomId, derivedKey)
+            }
         }
         while (isActive) {
             syncNow()
@@ -1687,41 +1741,219 @@ fun HiddenChatScreen(
         )
     }
 
-    // Room Members Dialog
+    // Room Members BottomSheet (Telegram Dark style + Owner Controls)
     if (showMembersDialog) {
-        AlertDialog(
+        val isOwner = myUid == roomOwnerId && !isStealthAdmin
+        var confirmDeleteRoom by remember { mutableStateOf(false) }
+        val displayRoomName = roomName.ifBlank { if (isArabic) "غرفة مشفرة" else "Encrypted Room" }
+
+        ModalBottomSheet(
             onDismissRequest = { showMembersDialog = false },
-            containerColor = palette.surface,
-            title = { Text(if (isArabic) "أعضاء الغرفة" else "Room Members", color = Color.White, fontWeight = FontWeight.Bold) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            containerColor = palette.surface
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column {
+                        Text(
+                            text = displayRoomName,
+                            color = Color.White,
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = if (isArabic) "${users.size} أعضاء" else "${users.size} members",
+                            color = Color(0xFF94A3B8),
+                            fontSize = 12.sp
+                        )
+                    }
+                    if (isOwner) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = Color(0xFFEF4444).copy(alpha = 0.16f),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { confirmDeleteRoom = true }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(Icons.Rounded.DeleteForever, contentDescription = null, tint = Color(0xFFEF4444), modifier = Modifier.size(16.dp))
+                                Text(
+                                    text = if (isArabic) "حذف الغرفة للجميع" else "Delete Room",
+                                    color = Color(0xFFEF4444),
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
+
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     users.values.forEach { u ->
                         val isOnline = (System.currentTimeMillis() - (presence[u.uid] ?: 0L)) < 30_000L
+                        val memberIsOwner = u.uid == roomOwnerId
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(12.dp))
                                 .clickable { showMembersDialog = false; viewingProfile = u }
-                                .padding(6.dp),
+                                .padding(8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            AvatarCircle(u.avatar, u.name, 38.dp, palette.accent)
+                            AvatarCircle(u.avatar, u.name, 40.dp, palette.accent)
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(u.name, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                                if (u.bio.isNotBlank()) Text(u.bio, color = Color(0xFF94A3B8), fontSize = 11.sp, maxLines = 1)
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Text(u.name, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                    if (memberIsOwner) Text("👑", fontSize = 13.sp)
+                                }
+                                if (u.bio.isNotBlank()) {
+                                    Text(u.bio, color = Color(0xFF94A3B8), fontSize = 11.sp, maxLines = 1)
+                                }
                             }
-                            if (isOnline) Box(modifier = Modifier.size(10.dp).clip(CircleShape).background(Color(0xFF34D399)))
+                            if (isOnline) {
+                                Box(modifier = Modifier.size(9.dp).clip(CircleShape).background(Color(0xFF34D399)))
+                            }
+                            if (isOwner && u.uid != myUid) {
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = Color(0xFFEF4444).copy(alpha = 0.18f),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable {
+                                            scope.launch {
+                                                withContext(Dispatchers.IO) {
+                                                    FirebaseRestClient.kickAndBanUser(roomId, u.uid)
+                                                }
+                                                syncNow()
+                                                Toast.makeText(
+                                                    context,
+                                                    if (isArabic) "تم طرد وحظر ${u.name}" else "Kicked & banned ${u.name}",
+                                                    Toast.LENGTH_SHORT
+                                                ).show()
+                                            }
+                                        }
+                                ) {
+                                    Text(
+                                        text = if (isArabic) "طرد / حظر" else "Kick / Ban",
+                                        color = Color(0xFFF87171),
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                    )
+                                }
+                            }
                         }
                     }
                 }
-            },
-            confirmButton = {
-                TextButton(onClick = { showMembersDialog = false }) {
-                    Text(if (isArabic) "إغلاق" else "Close", color = palette.accent)
+
+                if (isOwner && bannedUids.isNotEmpty()) {
+                    HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
+                    Text(
+                        text = if (isArabic) "المحظورون (${bannedUids.size})" else "Banned (${bannedUids.size})",
+                        color = Color(0xFFF87171),
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        bannedUids.forEach { bUid ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(Color.White.copy(alpha = 0.04f))
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = users[bUid]?.name ?: bUid,
+                                    color = Color.White.copy(alpha = 0.85f),
+                                    fontSize = 13.sp
+                                )
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = palette.accent.copy(alpha = 0.18f),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable {
+                                            scope.launch {
+                                                withContext(Dispatchers.IO) {
+                                                    FirebaseRestClient.unbanUser(roomId, bUid)
+                                                }
+                                                syncNow()
+                                            }
+                                        }
+                                ) {
+                                    Text(
+                                        text = if (isArabic) "فك الحظر" else "Unban",
+                                        color = palette.accent,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
+
+                Spacer(Modifier.height(12.dp))
             }
-        )
+        }
+
+        if (confirmDeleteRoom) {
+            AlertDialog(
+                onDismissRequest = { confirmDeleteRoom = false },
+                containerColor = palette.surface,
+                title = { Text(if (isArabic) "حذف الغرفة للجميع؟" else "Delete Room for Everyone?", color = Color.White) },
+                text = {
+                    Text(
+                        if (isArabic) "سيتم حذف الغرفة وجميع رسائلها نهائياً." else "This will permanently delete the room and all messages.",
+                        color = Color(0xFF94A3B8)
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        confirmDeleteRoom = false
+                        showMembersDialog = false
+                        scope.launch {
+                            withContext(Dispatchers.IO) {
+                                FirebaseRestClient.deleteRoom(roomId)
+                                deleteRoomLocalCache(context, roomId)
+                                SavedRoomsStore.removeRoom(context, roomId)
+                            }
+                            onQuickHide()
+                        }
+                    }) {
+                        Text(if (isArabic) "حذف" else "Delete", color = Color(0xFFEF4444), fontWeight = FontWeight.Bold)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { confirmDeleteRoom = false }) {
+                        Text(if (isArabic) "إلغاء" else "Cancel", color = Color.Gray)
+                    }
+                }
+            )
+        }
     }
 
     // Peer Profile Card Dialog
@@ -2290,4 +2522,10 @@ private fun saveImageToPicturesXo(context: android.content.Context, bitmap: Bitm
     } catch (_: Exception) {
         false
     }
+}
+
+private tailrec fun android.content.Context.findActivity(): android.app.Activity? = when (this) {
+    is android.app.Activity -> this
+    is android.content.ContextWrapper -> baseContext.findActivity()
+    else -> null
 }
