@@ -55,7 +55,8 @@ data class SavedRoom(
     val lastMessage: String = "",
     val lastTimestamp: Long = 0L,
     val isOwner: Boolean = false,
-    val secretPinOrKey: String = ""
+    val secretPinOrKey: String = "",
+    val avatar: String? = null
 )
 
 data class MessagesFetchResult(
@@ -90,7 +91,8 @@ data class GameStats(
     val best2048: Int = 0,
     val snakeHighScore: Int = 0,
     val minesweeperWins: Int = 0,
-    val minesweeperBestSec: Int = 0
+    val minesweeperBestSec: Int = 0,
+    val soundJumpBest: Int = 0
 )
 
 enum class ChatThemePalette(

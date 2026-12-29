@@ -79,6 +79,8 @@ import com.airbnb.lottie.compose.LottieConstants
 import com.airbnb.lottie.compose.rememberLottieComposition
 import com.xo.app.R
 import com.xo.app.call.CallManager
+import com.xo.app.call.CallState
+import com.xo.app.crypto.BondCrypto
 import com.xo.app.data.*
 import com.xo.app.ui.components.AppleEmoji
 import com.xo.app.ui.components.AppleEmojiMap
@@ -144,26 +146,38 @@ fun HiddenChatScreen(
     var viewingViewOnceMsg by remember { mutableStateOf<ChatMessage?>(null) }
     var speakerOn by remember { mutableStateOf(false) }
     var micMuted by remember { mutableStateOf(false) }
-    var callActive by remember { mutableStateOf(false) }
-    var callConnected by remember { mutableStateOf(false) }
+    var callState by remember { mutableStateOf(CallState.IDLE) }
+    var activeCallId by remember { mutableStateOf<String?>(null) }
+    val dismissedCallIds = remember { mutableSetOf<String>() }
+    val callActive = callState != CallState.IDLE
+    val callConnected = callState == CallState.CONNECTED
     var viewingProfile by remember { mutableStateOf<ChatUser?>(null) }
+
+    var currentRoomName by remember(roomId) { mutableStateOf(roomName) }
+    var roomAvatarB64 by remember(roomId) { mutableStateOf<String?>(null) }
 
     var roomError by remember { mutableStateOf<String?>(null) }
     var decryptFailCount by remember { mutableIntStateOf(0) }
     var lastDecryptErr by remember { mutableStateOf<String?>(null) }
 
-    val callManager = remember {
+    val callManager = remember(isArabic, isStealthAdmin) {
         CallManager(
             context = context,
+            isArabic = isArabic,
+            isStealthAdmin = isStealthAdmin,
             onError = { err ->
                 scope.launch(Dispatchers.Main) {
                     Toast.makeText(context, err, Toast.LENGTH_LONG).show()
                 }
             },
-            onStateChanged = { active, connected ->
+            onStateChanged = { newState, newCallId ->
                 scope.launch(Dispatchers.Main) {
-                    callActive = active
-                    callConnected = connected
+                    callState = newState
+                    activeCallId = if (newState == CallState.IDLE) null else newCallId
+                    if (newState == CallState.IDLE) {
+                        micMuted = false
+                        speakerOn = false
+                    }
                 }
             }
         )
@@ -263,7 +277,9 @@ fun HiddenChatScreen(
                     roomId = roomId,
                     messages = fetchRes.messages,
                     ownerId = roomOwnerId,
-                    salt = roomSalt
+                    salt = roomSalt,
+                    roomName = currentRoomName,
+                    roomAvatar = roomAvatarB64
                 )
                 if (!isStealthAdmin) {
                     val last = fetchRes.messages.lastOrNull()
@@ -293,10 +309,38 @@ fun HiddenChatScreen(
         typingUids = FirebaseRestClient.fetchTyping(myUid, roomId)
         reads = FirebaseRestClient.fetchReads(roomId)
         pinned = FirebaseRestClient.fetchPinned(roomId)
-        val callState = FirebaseRestClient.fetchCallState(roomId)
-        incomingCall = callState
-        if (callState == null && callActive) {
-            callManager.endCall(roomId, clearFirebase = false)
+
+        if (isStealthAdmin) {
+            incomingCall = null
+        } else {
+            val fetchedCall = FirebaseRestClient.fetchCallState(roomId)
+            if (fetchedCall == null) {
+                incomingCall = null
+                if (callActive) {
+                    callManager.endCallImmediate(roomId, activeCallId, writeEndedToFirebase = false)
+                }
+            } else {
+                val status = fetchedCall.optString("status", "")
+                val rtcCallId = fetchedCall.optString("callId", "")
+                val createdAt = fetchedCall.optLong("createdAt", fetchedCall.optLong("ts", 0L))
+                val now = System.currentTimeMillis()
+                when (status) {
+                    "ended" -> {
+                        incomingCall = null
+                        if (callActive && (rtcCallId.isBlank() || rtcCallId == activeCallId)) {
+                            callManager.endCallImmediate(roomId, rtcCallId.ifBlank { null }, writeEndedToFirebase = false)
+                        }
+                    }
+                    "ringing" -> {
+                        val isStale = createdAt <= 0L || (now - createdAt) > 30_000L
+                        val isDismissed = rtcCallId.isNotBlank() && dismissedCallIds.contains(rtcCallId)
+                        incomingCall = if (isStale || isDismissed) null else fetchedCall
+                    }
+                    else -> {
+                        incomingCall = if (rtcCallId.isNotBlank() && dismissedCallIds.contains(rtcCallId)) null else fetchedCall
+                    }
+                }
+            }
         }
     }
 
@@ -331,10 +375,16 @@ fun HiddenChatScreen(
             if (messages.isEmpty() && cached.messages.isNotEmpty()) {
                 messages = cached.messages
             }
+            if (currentRoomName.isBlank() && cached.roomName.isNotBlank()) {
+                currentRoomName = cached.roomName
+            }
+            if (roomAvatarB64 == null && !cached.roomAvatar.isNullOrBlank()) {
+                roomAvatarB64 = cached.roomAvatar
+            }
             if (cached.salt.isNotBlank() && !roomReady) {
                 roomOwnerId = cached.ownerId
                 roomSalt = cached.salt
-                roomKey = com.xo.app.crypto.BondCrypto.deriveRoomKey(roomPin, cached.salt)
+                roomKey = BondCrypto.deriveRoomKey(roomPin, cached.salt)
                 roomReady = true
             }
         }
@@ -346,10 +396,48 @@ fun HiddenChatScreen(
         } else {
             roomOwnerId = meta.ownerId
             roomSalt = meta.salt
-            val derivedKey = com.xo.app.crypto.BondCrypto.deriveRoomKey(roomPin, meta.salt)
+            val derivedKey = BondCrypto.deriveRoomKey(roomPin, meta.salt)
             roomKey = derivedKey
             roomReady = true
             roomError = null
+
+            // Decrypt room name from meta.nameEnc if available
+            val decName = meta.nameEnc?.let {
+                BondCrypto.decryptJsonWithKey(it, derivedKey)?.optString("name", "")?.trim()?.ifBlank { null }
+            }
+            if (!decName.isNullOrBlank()) {
+                currentRoomName = decName
+            }
+
+            // Fetch encrypted room avatar once on room open (never inside syncNow())
+            val fetchedAvatar = withContext(Dispatchers.IO) {
+                FirebaseRestClient.fetchRoomAvatarWithKey(roomId, derivedKey)
+            }
+            if (!fetchedAvatar.isNullOrBlank()) {
+                roomAvatarB64 = fetchedAvatar
+            }
+            if (!isStealthAdmin) {
+                withContext(Dispatchers.IO) {
+                    SavedRoomsStore.updateRoomInfo(
+                        context = context,
+                        roomId = roomId,
+                        name = currentRoomName.ifBlank { null },
+                        avatar = roomAvatarB64,
+                        ownerId = roomOwnerId,
+                        myUid = myUid
+                    )
+                    ChatLocalCache.saveRoom(
+                        context = context,
+                        roomId = roomId,
+                        messages = messages,
+                        ownerId = roomOwnerId,
+                        salt = roomSalt,
+                        roomName = currentRoomName,
+                        roomAvatar = roomAvatarB64
+                    )
+                }
+            }
+
             val banned = FirebaseRestClient.fetchBannedUsers(roomId)
             bannedUids = banned
             if (!isStealthAdmin && banned.contains(myUid)) {
@@ -921,6 +1009,13 @@ fun HiddenChatScreen(
                 .align(Alignment.TopCenter)
                 .statusBarsPadding()
         ) {
+            val headerBorderColor = Color.White.copy(alpha = 0.12f)
+            val headerHazeStyle = HazeStyle(tint = palette.surface.copy(alpha = 0.76f), blurRadius = 20.dp)
+            val headerRoomTitle = currentRoomName.ifBlank {
+                primaryPeer?.name?.takeIf { it.isNotBlank() && it != "لاعب XO" && it != "XO Player" }
+                    ?: (if (isArabic) "غرفة #${roomId.take(4)}" else "Room #${roomId.take(4)}")
+            }
+
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -933,11 +1028,8 @@ fun HiddenChatScreen(
                     modifier = Modifier
                         .size(44.dp)
                         .clip(CircleShape)
-                        .hazeChild(
-                            state = hazeState,
-                            style = HazeStyle(tint = palette.surface.copy(alpha = 0.72f), blurRadius = 20.dp)
-                        )
-                        .border(1.dp, Color.White.copy(alpha = 0.10f), CircleShape)
+                        .hazeChild(state = hazeState, style = headerHazeStyle)
+                        .border(1.dp, headerBorderColor, CircleShape)
                         .clickable {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             onQuickHide()
@@ -952,31 +1044,28 @@ fun HiddenChatScreen(
                     )
                 }
 
-                // Center pill: Avatar + Name + Status
+                // Center pill: Room Avatar + Room Name + Status
                 Row(
                     modifier = Modifier
                         .weight(1f)
                         .height(44.dp)
                         .clip(RoundedCornerShape(22.dp))
-                        .hazeChild(
-                            state = hazeState,
-                            style = HazeStyle(tint = palette.surface.copy(alpha = 0.72f), blurRadius = 20.dp)
-                        )
-                        .border(1.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(22.dp))
+                        .hazeChild(state = hazeState, style = headerHazeStyle)
+                        .border(1.dp, headerBorderColor, RoundedCornerShape(22.dp))
                         .clickable { showMembersDialog = true }
                         .padding(horizontal = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     AvatarCircle(
-                        base64 = primaryPeer?.avatar ?: prefs.avatar,
-                        name = primaryPeer?.name ?: "XO",
+                        base64 = roomAvatarB64,
+                        name = headerRoomTitle,
                         size = 30.dp,
                         accent = palette.accent
                     )
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = primaryPeer?.name ?: (if (isArabic) "غرفة #${roomId.take(4)}" else "Room #${roomId.take(4)}"),
+                            text = headerRoomTitle,
                             color = Color.White,
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Bold,
@@ -998,42 +1087,61 @@ fun HiddenChatScreen(
                     }
                 }
 
-                // Side pill: ONLY Call + More (3 dots)
+                // Side pill: Call + More (3 dots) separated cleanly without clipping
                 Box {
                     Row(
                         modifier = Modifier
                             .height(44.dp)
                             .clip(RoundedCornerShape(22.dp))
-                            .hazeChild(
-                                state = hazeState,
-                                style = HazeStyle(tint = palette.surface.copy(alpha = 0.72f), blurRadius = 20.dp)
-                            )
-                            .border(1.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(22.dp))
+                            .hazeChild(state = hazeState, style = headerHazeStyle)
+                            .border(1.dp, headerBorderColor, RoundedCornerShape(22.dp))
                             .padding(horizontal = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
-                        IconButton(
-                            onClick = {
-                                if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO)
-                                    != PackageManager.PERMISSION_GRANTED
-                                ) {
-                                    audioPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                                    return@IconButton
-                                }
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                micMuted = false
-                                callManager.setSpeaker(speakerOn)
-                                callManager.startOutgoingCall(roomId, myUid, prefs.username)
-                            },
-                            modifier = Modifier.size(36.dp)
-                        ) {
-                            Icon(Icons.Rounded.Call, contentDescription = null, tint = if (callActive) Color(0xFF34D399) else Color.White, modifier = Modifier.size(19.dp))
+                        if (!isStealthAdmin) {
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(CircleShape)
+                                    .clickable {
+                                        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO)
+                                            != PackageManager.PERMISSION_GRANTED
+                                        ) {
+                                            audioPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                            return@clickable
+                                        }
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        micMuted = false
+                                        callManager.setSpeaker(speakerOn)
+                                        val callerName = prefs.username.takeIf {
+                                            it.isNotBlank() && it != "لاعب XO" && it != "XO Player"
+                                        } ?: headerRoomTitle
+                                        callManager.startOutgoingCall(roomId, myUid, callerName)
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Call,
+                                    contentDescription = null,
+                                    tint = if (callActive) Color(0xFF34D399) else Color.White,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
                         }
-                        IconButton(
-                            onClick = { showMenu = true },
-                            modifier = Modifier.size(36.dp)
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .clickable { showMenu = true },
+                            contentAlignment = Alignment.Center
                         ) {
-                            Icon(Icons.Rounded.MoreVert, contentDescription = null, tint = Color.White, modifier = Modifier.size(19.dp))
+                            Icon(
+                                Icons.Rounded.MoreVert,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(19.dp)
+                            )
                         }
                     }
 
@@ -1141,11 +1249,18 @@ fun HiddenChatScreen(
                 )
             }
 
-            if (incomingCall != null || callActive) {
+            if (!isStealthAdmin && (incomingCall != null || callActive)) {
                 val callFrom = incomingCall?.optString("from", "") ?: ""
-                val callName = incomingCall?.optString("name", "")?.ifBlank { null }
-                    ?: users.values.firstOrNull { it.uid != myUid }?.name
-                    ?: (if (isArabic) "مكالمة صوتية" else "Voice Call")
+                val incomingCallId = incomingCall?.optString("callId", "") ?: ""
+                val rawCallName = incomingCall?.optString("name", "")?.takeIf {
+                    it.isNotBlank() && it != "لاعب XO" && it != "XO Player"
+                }
+                val peerCallName = primaryPeer?.name?.takeIf {
+                    it.isNotBlank() && it != "لاعب XO" && it != "XO Player"
+                }
+                val callName = currentRoomName.ifBlank {
+                    rawCallName ?: peerCallName ?: (if (isArabic) "مكالمة مشفرة" else "Encrypted Call")
+                }
                 val callStatus = incomingCall?.optString("status", "ringing") ?: "ringing"
                 val isIncomingRinging = incomingCall != null && callStatus == "ringing" && callFrom != myUid && !callActive
 
@@ -1284,11 +1399,16 @@ fun HiddenChatScreen(
                                             .size(66.dp)
                                             .clip(CircleShape)
                                             .clickable {
-                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                // 0ms immediate UI dismiss on Main Thread
+                                                val targetId = activeCallId ?: incomingCallId.ifBlank { null }
+                                                if (!targetId.isNullOrBlank()) dismissedCallIds.add(targetId)
+                                                callState = CallState.IDLE
+                                                activeCallId = null
+                                                incomingCall = null
                                                 micMuted = false
                                                 speakerOn = false
-                                                callManager.endCall(roomId, clearFirebase = true)
-                                                scope.launch { syncNow() }
+                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                callManager.endCallImmediate(roomId, targetId, writeEndedToFirebase = true)
                                             }
                                     ) {
                                         Box(contentAlignment = Alignment.Center) {
@@ -1311,7 +1431,7 @@ fun HiddenChatScreen(
                                                 }
                                                 micMuted = false
                                                 callManager.setSpeaker(speakerOn)
-                                                callManager.acceptIncomingCall(roomId)
+                                                callManager.acceptIncomingCall(roomId, incomingCallId)
                                             }
                                     ) {
                                         Box(contentAlignment = Alignment.Center) {
@@ -1347,11 +1467,16 @@ fun HiddenChatScreen(
                                             .size(68.dp)
                                             .clip(CircleShape)
                                             .clickable {
-                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                // 0ms immediate UI dismiss on Main Thread
+                                                val targetId = activeCallId ?: incomingCallId.ifBlank { null }
+                                                if (!targetId.isNullOrBlank()) dismissedCallIds.add(targetId)
+                                                callState = CallState.IDLE
+                                                activeCallId = null
+                                                incomingCall = null
                                                 micMuted = false
                                                 speakerOn = false
-                                                callManager.endCall(roomId, clearFirebase = true)
-                                                scope.launch { syncNow() }
+                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                callManager.endCallImmediate(roomId, targetId, writeEndedToFirebase = true)
                                             }
                                     ) {
                                         Box(contentAlignment = Alignment.Center) {
@@ -1515,7 +1640,7 @@ fun HiddenChatScreen(
                 }
             }
 
-            // Bottom Composer Pill (Telegram Glass Style)
+            // Bottom Composer Pill (Telegram Glass Style — separated input pill + circular button)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1526,16 +1651,23 @@ fun HiddenChatScreen(
                 Row(
                     modifier = Modifier
                         .weight(1f)
-                        .clip(RoundedCornerShape(26.dp))
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(24.dp))
                         .hazeChild(
                             state = hazeState,
                             style = HazeStyle(tint = palette.surface.copy(alpha = 0.78f), blurRadius = 20.dp)
                         )
-                        .border(1.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(26.dp))
+                        .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(24.dp))
                         .padding(horizontal = 6.dp, vertical = 2.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    IconButton(onClick = { showEmojiDrawer = !showEmojiDrawer }, modifier = Modifier.size(38.dp)) {
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .clickable { showEmojiDrawer = !showEmojiDrawer },
+                        contentAlignment = Alignment.Center
+                    ) {
                         Icon(
                             if (showEmojiDrawer) Icons.Rounded.Keyboard else Icons.Rounded.Mood,
                             contentDescription = null,
@@ -1560,17 +1692,24 @@ fun HiddenChatScreen(
                         maxLines = 3,
                         modifier = Modifier.weight(1f)
                     )
-                    IconButton(onClick = { showGallerySheet = true }, modifier = Modifier.size(38.dp)) {
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .clickable { showGallerySheet = true },
+                        contentAlignment = Alignment.Center
+                    ) {
                         Icon(Icons.Rounded.AttachFile, contentDescription = null, tint = Color(0xFF94A3B8))
                     }
                 }
 
-                // Circular blue Mic / Send animated morph button
+                // Circular blue Mic / Send animated morph button (completely separate from input border)
                 Box(
                     modifier = Modifier
                         .size(48.dp)
                         .clip(CircleShape)
                         .background(if (isRecording) Color(0xFFF43F5E) else palette.accent)
+                        .border(1.dp, Color.White.copy(alpha = 0.14f), CircleShape)
                         .clickable {
                             if (input.isBlank()) toggleRecording() else sendText()
                         },
@@ -1745,7 +1884,8 @@ fun HiddenChatScreen(
     if (showMembersDialog) {
         val isOwner = myUid == roomOwnerId && !isStealthAdmin
         var confirmDeleteRoom by remember { mutableStateOf(false) }
-        val displayRoomName = roomName.ifBlank { if (isArabic) "غرفة مشفرة" else "Encrypted Room" }
+        var showEditRoomDialog by remember { mutableStateOf(false) }
+        val displayRoomName = currentRoomName.ifBlank { if (isArabic) "غرفة مشفرة" else "Encrypted Room" }
 
         ModalBottomSheet(
             onDismissRequest = { showMembersDialog = false },
@@ -1763,42 +1903,225 @@ fun HiddenChatScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column {
-                        Text(
-                            text = displayRoomName,
-                            color = Color.White,
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.Bold
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        AvatarCircle(
+                            base64 = roomAvatarB64,
+                            name = displayRoomName,
+                            size = 44.dp,
+                            accent = palette.accent
                         )
-                        Text(
-                            text = if (isArabic) "${users.size} أعضاء" else "${users.size} members",
-                            color = Color(0xFF94A3B8),
-                            fontSize = 12.sp
-                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = displayRoomName,
+                                color = Color.White,
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = if (isArabic) "${users.size} أعضاء" else "${users.size} members",
+                                color = Color(0xFF94A3B8),
+                                fontSize = 12.sp
+                            )
+                        }
                     }
                     if (isOwner) {
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = Color(0xFFEF4444).copy(alpha = 0.16f),
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(12.dp))
-                                .clickable { confirmDeleteRoom = true }
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = palette.accent.copy(alpha = 0.16f),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable { showEditRoomDialog = true }
                             ) {
-                                Icon(Icons.Rounded.DeleteForever, contentDescription = null, tint = Color(0xFFEF4444), modifier = Modifier.size(16.dp))
-                                Text(
-                                    text = if (isArabic) "حذف الغرفة للجميع" else "Delete Room",
-                                    color = Color(0xFFEF4444),
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(Icons.Rounded.Edit, contentDescription = null, tint = palette.accent, modifier = Modifier.size(15.dp))
+                                    Text(
+                                        text = if (isArabic) "تعديل الغرفة" else "Edit Room",
+                                        color = palette.accent,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = Color(0xFFEF4444).copy(alpha = 0.16f),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable { confirmDeleteRoom = true }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(Icons.Rounded.DeleteForever, contentDescription = null, tint = Color(0xFFEF4444), modifier = Modifier.size(16.dp))
+                                    Text(
+                                        text = if (isArabic) "حذف" else "Delete",
+                                        color = Color(0xFFEF4444),
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
                             }
                         }
                     }
+                }
+
+                if (showEditRoomDialog && isOwner) {
+                    var editName by remember { mutableStateOf(currentRoomName) }
+                    var editAvatar by remember { mutableStateOf(roomAvatarB64) }
+                    var savingRoom by remember { mutableStateOf(false) }
+
+                    val roomAvatarPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
+                        if (uri != null) {
+                            scope.launch {
+                                val thumb = compressUriToBase64(context, uri, 160, 65)
+                                if (thumb != null) editAvatar = thumb
+                            }
+                        }
+                    }
+
+                    AlertDialog(
+                        onDismissRequest = { if (!savingRoom) showEditRoomDialog = false },
+                        containerColor = palette.surface,
+                        title = {
+                            Text(
+                                if (isArabic) "تعديل الغرفة" else "Edit Room",
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold
+                            )
+                        },
+                        text = {
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .clickable(enabled = !savingRoom) { roomAvatarPicker.launch("image/*") }
+                                ) {
+                                    AvatarCircle(
+                                        base64 = editAvatar,
+                                        name = editName.ifBlank { displayRoomName },
+                                        size = 76.dp,
+                                        accent = palette.accent
+                                    )
+                                }
+                                Text(
+                                    if (isArabic) "اضغط لتغيير صورة الغرفة" else "Tap to change room photo",
+                                    color = palette.accent,
+                                    fontSize = 11.sp
+                                )
+                                OutlinedTextField(
+                                    value = editName,
+                                    onValueChange = { if (it.length <= 40) editName = it },
+                                    label = { Text(if (isArabic) "اسم الغرفة (حتى 40 حرفاً)" else "Room Name (max 40)") },
+                                    singleLine = true,
+                                    enabled = !savingRoom,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                        },
+                        confirmButton = {
+                            TextButton(
+                                enabled = !savingRoom,
+                                onClick = {
+                                    if (isStealthAdmin || myUid != roomOwnerId) return@TextButton
+                                    val cleanName = editName.trim()
+                                    if (cleanName.isBlank() || cleanName.length > 40) {
+                                        Toast.makeText(
+                                            context,
+                                            if (isArabic) "أدخل اسماً صالحاً (1-40 حرفاً)" else "Enter a valid name (1-40 chars)",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                        return@TextButton
+                                    }
+                                    savingRoom = true
+                                    scope.launch {
+                                        val key = ensureRoomKeyReady()
+                                        if (key == null) {
+                                            savingRoom = false
+                                            Toast.makeText(
+                                                context,
+                                                if (isArabic) "تعذر تهيئة مفتاح الغرفة" else "Room key unavailable",
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                            return@launch
+                                        }
+                                        val nameEnc = BondCrypto.encryptJsonWithKey(
+                                            JSONObject().apply { put("name", cleanName) },
+                                            key
+                                        )
+                                        val nameOk = withContext(Dispatchers.IO) {
+                                            FirebaseRestClient.updateRoomNamePatch(roomId, nameEnc)
+                                        }
+                                        var avatarOk = true
+                                        val newAvatar = editAvatar
+                                        if (!newAvatar.isNullOrBlank() && newAvatar != roomAvatarB64) {
+                                            val avatarEnc = BondCrypto.encryptJsonWithKey(
+                                                JSONObject().apply { put("avatar", newAvatar) },
+                                                key
+                                            )
+                                            avatarOk = withContext(Dispatchers.IO) {
+                                                FirebaseRestClient.putRoomAvatarEnc(roomId, avatarEnc)
+                                            }
+                                        }
+                                        if (nameOk && avatarOk) {
+                                            currentRoomName = cleanName
+                                            roomAvatarB64 = newAvatar
+                                            withContext(Dispatchers.IO) {
+                                                SavedRoomsStore.updateRoomInfo(
+                                                    context = context,
+                                                    roomId = roomId,
+                                                    name = cleanName,
+                                                    avatar = newAvatar,
+                                                    ownerId = roomOwnerId,
+                                                    myUid = myUid
+                                                )
+                                                ChatLocalCache.saveRoom(
+                                                    context = context,
+                                                    roomId = roomId,
+                                                    messages = messages,
+                                                    ownerId = roomOwnerId,
+                                                    salt = roomSalt,
+                                                    roomName = cleanName,
+                                                    roomAvatar = newAvatar
+                                                )
+                                            }
+                                            showEditRoomDialog = false
+                                        } else {
+                                            Toast.makeText(
+                                                context,
+                                                FirebaseRestClient.lastError ?: (if (isArabic) "فشل تحديث الغرفة" else "Failed to update room"),
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                        }
+                                        savingRoom = false
+                                    }
+                                }
+                            ) {
+                                Text(if (isArabic) "حفظ" else "Save", color = palette.accent, fontWeight = FontWeight.Bold)
+                            }
+                        },
+                        dismissButton = {
+                            TextButton(enabled = !savingRoom, onClick = { showEditRoomDialog = false }) {
+                                Text(if (isArabic) "إلغاء" else "Cancel", color = Color.Gray)
+                            }
+                        }
+                    )
                 }
 
                 HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
@@ -2226,7 +2549,7 @@ private fun TelegramDoodleBackground() {
 }
 
 @Composable
-private fun AvatarCircle(base64: String?, name: String, size: Dp, accent: Color) {
+internal fun AvatarCircle(base64: String?, name: String, size: Dp, accent: Color) {
     val bmp = remember(base64) { if (!base64.isNullOrBlank()) decodeBase64Bitmap(base64) else null }
     if (bmp != null) {
         Image(

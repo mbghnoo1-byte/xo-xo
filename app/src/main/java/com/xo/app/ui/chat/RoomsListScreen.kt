@@ -252,24 +252,12 @@ fun RoomsListScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(48.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    Brush.linearGradient(
-                                        listOf(Color(0xFF2563EB), accent)
-                                    )
-                                ),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = room.name.take(1).uppercase().ifBlank { "R" },
-                                color = Color.White,
-                                fontSize = 20.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
+                        AvatarCircle(
+                            base64 = room.avatar,
+                            name = room.name.ifBlank { "R" },
+                            size = 48.dp,
+                            accent = accent
+                        )
                         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
@@ -456,6 +444,13 @@ fun RoomsListScreen(
                                     FirebaseRestClient.RoomActionStatus.SUCCESS -> {
                                         val ownerId = res.meta?.ownerId ?: ""
                                         val resolvedName = res.roomName.ifBlank { if (isArabic) "غرفة" else "Room" }
+                                        val salt = res.meta?.salt ?: ""
+                                        val fetchedAvatar = if (salt.isNotBlank()) {
+                                            withContext(Dispatchers.IO) {
+                                                val key = BondCrypto.deriveRoomKey(cleanPin, salt)
+                                                FirebaseRestClient.fetchRoomAvatarWithKey(roomId, key)
+                                            }
+                                        } else null
                                         val saved = SavedRoom(
                                             roomId = roomId,
                                             name = resolvedName,
@@ -463,7 +458,8 @@ fun RoomsListScreen(
                                             lastMessage = "",
                                             lastTimestamp = System.currentTimeMillis(),
                                             isOwner = ownerId == myUid,
-                                            secretPinOrKey = cleanPin
+                                            secretPinOrKey = cleanPin,
+                                            avatar = fetchedAvatar
                                         )
                                         SavedRoomsStore.upsertRoom(context, saved)
                                         prefs.currentRoomPin = cleanPin

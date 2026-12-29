@@ -39,7 +39,16 @@ object FirebaseRestClient {
         try {
             val url = URL("$DB_ENDPOINT/$path")
             conn = (url.openConnection() as HttpURLConnection).apply {
-                requestMethod = method
+                if (method == "PATCH") {
+                    try {
+                        requestMethod = "PATCH"
+                    } catch (_: java.net.ProtocolException) {
+                        requestMethod = "POST"
+                        setRequestProperty("X-HTTP-Method-Override", "PATCH")
+                    }
+                } else {
+                    requestMethod = method
+                }
                 connectTimeout = TIMEOUT_MS
                 readTimeout = TIMEOUT_MS
                 useCaches = false
@@ -237,6 +246,29 @@ object FirebaseRestClient {
             meta = RoomMeta(ownerId, salt, adminKey, nameEnc, createdAt),
             roomName = decryptedName ?: ""
         )
+    }
+
+    suspend fun updateRoomNamePatch(roomId: String, nameEnc: JSONObject): Boolean {
+        val body = JSONObject().apply {
+            put("nameEnc", nameEnc)
+        }.toString()
+        return request("${roomBase(roomId)}/meta.json", "PATCH", body) != null
+    }
+
+    suspend fun putRoomAvatarEnc(roomId: String, avatarEnc: JSONObject): Boolean =
+        request("${roomBase(roomId)}/avatarEnc.json", "PUT", avatarEnc.toString()) != null
+
+    suspend fun fetchRoomAvatarWithKey(roomId: String, key: SecretKeySpec): String? {
+        val raw = request("${roomBase(roomId)}/avatarEnc.json") ?: return null
+        val trimmed = raw.trim()
+        if (trimmed == "null" || trimmed.isEmpty()) return null
+        return try {
+            val encObj = JSONObject(trimmed)
+            val dec = BondCrypto.decryptJsonWithKey(encObj, key) ?: return null
+            dec.optString("avatar", "").ifBlank { null }
+        } catch (_: Exception) {
+            null
+        }
     }
 
     suspend fun fetchBannedUsers(roomId: String): Set<String> {
@@ -715,9 +747,83 @@ object FirebaseRestClient {
     }
 
     suspend fun fetchCallState(roomId: String): JSONObject? {
+        val rtc = fetchRtcState(roomId)
+        if (rtc != null && rtc.optString("callId", "").isNotBlank()) return rtc
         val raw = request("${roomBase(roomId)}/call.json") ?: return null
         if (raw.trim() == "null") return null
         return try { JSONObject(raw) } catch (_: Exception) { null }
+    }
+
+    suspend fun fetchRtcState(roomId: String): JSONObject? {
+        val raw = request("${roomBase(roomId)}/rtc.json") ?: return null
+        if (raw.trim() == "null") return null
+        return try { JSONObject(raw) } catch (_: Exception) { null }
+    }
+
+    suspend fun putRtcCallStart(
+        roomId: String,
+        callId: String,
+        fromUid: String,
+        fromName: String,
+        offer: JSONObject
+    ): Boolean {
+        val now = System.currentTimeMillis()
+        val rtcObj = JSONObject().apply {
+            put("callId", callId)
+            put("from", fromUid)
+            put("name", fromName)
+            put("status", "ringing")
+            put("createdAt", now)
+            put("endedAt", 0L)
+            put("offer", offer)
+        }
+        val ok = request("${roomBase(roomId)}/rtc.json", "PUT", rtcObj.toString()) != null
+        if (ok) {
+            val callObj = JSONObject().apply {
+                put("callId", callId)
+                put("from", fromUid)
+                put("name", fromName)
+                put("status", "ringing")
+                put("createdAt", now)
+                put("ts", now)
+                put("time", now)
+            }
+            request("${roomBase(roomId)}/call.json", "PUT", callObj.toString())
+            notifyWorker(fromUid, "call", roomId)
+        }
+        return ok
+    }
+
+    suspend fun patchRtcAccepted(roomId: String, callId: String, answer: JSONObject): Boolean {
+        val rtcPatch = JSONObject().apply {
+            put("callId", callId)
+            put("status", "accepted")
+            put("answer", answer)
+        }
+        val ok = request("${roomBase(roomId)}/rtc.json", "PATCH", rtcPatch.toString()) != null
+        if (ok) {
+            val callPatch = JSONObject().apply {
+                put("status", "accepted")
+            }
+            request("${roomBase(roomId)}/call.json", "PATCH", callPatch.toString())
+        }
+        return ok
+    }
+
+    suspend fun patchRtcEnded(roomId: String, callId: String? = null): Boolean {
+        val now = System.currentTimeMillis()
+        val rtcPatch = JSONObject().apply {
+            if (!callId.isNullOrBlank()) put("callId", callId)
+            put("status", "ended")
+            put("endedAt", now)
+        }
+        val ok = request("${roomBase(roomId)}/rtc.json", "PATCH", rtcPatch.toString()) != null
+        val callPatch = JSONObject().apply {
+            put("status", "ended")
+            put("endedAt", now)
+        }
+        request("${roomBase(roomId)}/call.json", "PATCH", callPatch.toString())
+        return ok
     }
 
     suspend fun startCallSignal(fromUid: String, fromName: String, roomId: String): Boolean {
@@ -726,6 +832,7 @@ object FirebaseRestClient {
             put("from", fromUid)
             put("name", fromName)
             put("status", "ringing")
+            put("createdAt", now)
             put("ts", now)
             put("time", now)
         }
@@ -739,8 +846,7 @@ object FirebaseRestClient {
     }
 
     suspend fun endCallSignal(roomId: String) {
-        request("${roomBase(roomId)}/call.json", "DELETE")
-        request("${roomBase(roomId)}/rtc.json", "DELETE")
+        patchRtcEnded(roomId, null)
     }
 
     suspend fun putRtcOffer(roomId: String, offer: JSONObject): Boolean =

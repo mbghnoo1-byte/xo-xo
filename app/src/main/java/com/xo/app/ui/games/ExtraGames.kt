@@ -1,14 +1,24 @@
 package com.xo.app.ui.games
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.media.AudioFormat
+import android.media.AudioRecord
+import android.media.MediaRecorder
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -20,23 +30,38 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import com.xo.app.data.PreferencesStore
+import com.xo.app.ui.theme.XoMagenta
 import com.xo.app.ui.theme.XoPrimary
 import com.xo.app.ui.theme.XoSecondary
 import com.xo.app.ui.theme.XoSurface
 import com.xo.app.ui.theme.XoTextPrimary
 import com.xo.app.ui.theme.XoTextSecondary
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
+import kotlin.math.sqrt
 import kotlin.random.Random
 
 private val XoAccent = XoPrimary
@@ -768,3 +793,485 @@ private fun ScoreBadge(
         Text(value, color = accent, fontSize = 20.sp, fontWeight = FontWeight.Black)
     }
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 4) Sound Jump (طائر الصوت) — In-Memory AudioRecord + Tap-to-Jump Fallback
+// ─────────────────────────────────────────────────────────────────────────────
+private data class SoundPillar(
+    val x: Float,      // 0f..1f normalized horizontal position
+    val gapY: Float,   // 0.22f..0.78f normalized vertical center of gap
+    val passed: Boolean = false
+)
+
+@Composable
+fun SoundJumpGameScreen(
+    prefs: PreferencesStore,
+    isArabic: Boolean,
+    onStatsChanged: () -> Unit,
+    onBack: () -> Unit
+) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val haptic = LocalHapticFeedback.current
+
+    var hasMicPermission by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+                PackageManager.PERMISSION_GRANTED
+        )
+    }
+    var permissionRequested by remember { mutableStateOf(false) }
+    val permLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasMicPermission = granted
+    }
+
+    LaunchedEffect(Unit) {
+        if (!hasMicPermission && !permissionRequested) {
+            permissionRequested = true
+            permLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
+    var isPaused by remember { mutableStateOf(false) }
+    var tapOnlyMode by remember { mutableStateOf(false) }
+    // Sensitivity levels: 0 = Low (threshold 0.34), 1 = Medium (0.20), 2 = High (0.10)
+    var sensitivityLevel by remember { mutableIntStateOf(1) }
+    val voiceThreshold = when (sensitivityLevel) {
+        0 -> 0.34f
+        2 -> 0.10f
+        else -> 0.20f
+    }
+
+    var micLevel by remember { mutableFloatStateOf(0f) }
+    var score by remember { mutableIntStateOf(0) }
+    var best by remember { mutableIntStateOf(prefs.getGameStats().soundJumpBest) }
+    var gameOver by remember { mutableStateOf(false) }
+    var birdY by remember { mutableFloatStateOf(0.5f) }
+    var birdVel by remember { mutableFloatStateOf(0f) }
+    var pillars by remember {
+        mutableStateOf(
+            listOf(
+                SoundPillar(x = 0.85f, gapY = 0.45f),
+                SoundPillar(x = 1.40f, gapY = 0.60f)
+            )
+        )
+    }
+
+    val audioRecordRef = remember { AtomicReference<AudioRecord?>(null) }
+
+    fun releaseAudioRecord() {
+        val rec = audioRecordRef.getAndSet(null) ?: return
+        try {
+            if (rec.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
+                rec.stop()
+            }
+        } catch (_: Exception) {
+        }
+        try {
+            rec.release()
+        } catch (_: Exception) {
+        }
+        micLevel = 0f
+    }
+
+    fun resetGame() {
+        birdY = 0.5f
+        birdVel = 0f
+        score = 0
+        gameOver = false
+        pillars = listOf(
+            SoundPillar(x = 0.85f, gapY = 0.45f),
+            SoundPillar(x = 1.40f, gapY = 0.60f)
+        )
+    }
+
+    fun triggerJump(strength: Float = -0.022f) {
+        if (gameOver) return
+        birdVel = strength
+    }
+
+    // Strict lifecycle release on ON_PAUSE and onDispose
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_PAUSE -> {
+                    isPaused = true
+                    releaseAudioRecord()
+                }
+                Lifecycle.Event.ON_RESUME -> {
+                    isPaused = false
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            releaseAudioRecord()
+        }
+    }
+
+    // In-memory AudioRecord RMS amplitude reader (16000Hz, mono, PCM_16BIT, no file saved)
+    LaunchedEffect(hasMicPermission, isPaused, tapOnlyMode) {
+        if (!hasMicPermission || isPaused || tapOnlyMode) {
+            releaseAudioRecord()
+            return@LaunchedEffect
+        }
+        withContext(Dispatchers.IO) {
+            val sampleRate = 16_000
+            val minBuf = AudioRecord.getMinBufferSize(
+                sampleRate,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT
+            ).coerceAtLeast(2048)
+            var record: AudioRecord? = null
+            try {
+                record = AudioRecord(
+                    MediaRecorder.AudioSource.MIC,
+                    sampleRate,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    minBuf
+                )
+                if (record.state != AudioRecord.STATE_INITIALIZED) {
+                    record.release()
+                    return@withContext
+                }
+                audioRecordRef.set(record)
+                record.startRecording()
+                val buf = ShortArray(minBuf / 2)
+                while (isActive && !isPaused && !tapOnlyMode && hasMicPermission) {
+                    val readCount = record.read(buf, 0, buf.size)
+                    if (readCount > 0) {
+                        var sumSq = 0.0
+                        for (i in 0 until readCount) {
+                            val s = buf[i].toDouble()
+                            sumSq += s * s
+                        }
+                        val rms = sqrt(sumSq / readCount)
+                        val normalized = (rms / 5500.0).toFloat().coerceIn(0f, 1f)
+                        withContext(Dispatchers.Main) {
+                            micLevel = normalized
+                        }
+                    }
+                }
+            } catch (_: SecurityException) {
+                withContext(Dispatchers.Main) { hasMicPermission = false }
+            } catch (_: Exception) {
+            } finally {
+                releaseAudioRecord()
+            }
+        }
+    }
+
+    // Physics & game loop (~60 FPS)
+    LaunchedEffect(gameOver, isPaused) {
+        if (gameOver || isPaused) return@LaunchedEffect
+        val gapHalf = 0.145f
+        val birdX = 0.24f
+        val birdRadius = 0.038f
+        val pillarWidth = 0.10f
+        while (isActive && !gameOver && !isPaused) {
+            if (!tapOnlyMode && hasMicPermission && micLevel >= voiceThreshold) {
+                val boost = -0.015f - ((micLevel - voiceThreshold) * 0.025f).coerceAtMost(0.018f)
+                birdVel = boost
+            } else {
+                birdVel = (birdVel + 0.00145f).coerceAtMost(0.028f)
+            }
+            birdY += birdVel
+
+            if (birdY < 0.04f) {
+                birdY = 0.04f
+                birdVel = 0f
+            } else if (birdY > 0.95f) {
+                birdY = 0.95f
+                gameOver = true
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                break
+            }
+
+            var scoredThisTick = false
+            val updated = pillars.map { p ->
+                var nx = p.x - 0.0075f
+                var nGap = p.gapY
+                var nPassed = p.passed
+                if (nx < -0.15f) {
+                    nx = 1.15f
+                    nGap = 0.26f + Random.nextFloat() * 0.48f
+                    nPassed = false
+                }
+                if (!nPassed && nx + pillarWidth / 2f < birdX) {
+                    nPassed = true
+                    scoredThisTick = true
+                }
+                SoundPillar(nx, nGap, nPassed)
+            }
+            pillars = updated
+
+            if (scoredThisTick) {
+                score += 1
+                if (score > best) {
+                    best = score
+                    prefs.recordSoundJumpScore(best)
+                    onStatsChanged()
+                }
+            }
+
+            val hit = updated.any { p ->
+                val inX = (birdX + birdRadius) > p.x && (birdX - birdRadius) < (p.x + pillarWidth)
+                val outOfGap = (birdY - birdRadius) < (p.gapY - gapHalf) || (birdY + birdRadius) > (p.gapY + gapHalf)
+                inX && outOfGap
+            }
+            if (hit) {
+                gameOver = true
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                break
+            }
+            delay(16L)
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            IconButton(onClick = {
+                releaseAudioRecord()
+                onBack()
+            }) {
+                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = null, tint = XoTextMain)
+            }
+            Text(
+                if (isArabic) "طائر الصوت" else "Sound Jump",
+                color = XoTextMain,
+                fontSize = 21.sp,
+                fontWeight = FontWeight.Black
+            )
+            IconButton(onClick = { resetGame() }) {
+                Icon(Icons.Rounded.Refresh, contentDescription = null, tint = XoAccent)
+            }
+        }
+
+        Spacer(Modifier.height(6.dp))
+
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            ScoreBadge(
+                label = if (isArabic) "النقاط" else "SCORE",
+                value = score.toString(),
+                modifier = Modifier.weight(1f)
+            )
+            ScoreBadge(
+                label = if (isArabic) "أعلى نتيجة" else "BEST",
+                value = best.toString(),
+                accent = XoGold,
+                modifier = Modifier.weight(1f)
+            )
+        }
+
+        Spacer(Modifier.height(8.dp))
+
+        // Live voice meter + Sensitivity button + Mode toggle
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .background(XoCard)
+                .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(14.dp))
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Icon(
+                if (hasMicPermission && !tapOnlyMode) Icons.Rounded.Mic else Icons.Rounded.TouchApp,
+                contentDescription = null,
+                tint = if (micLevel >= voiceThreshold && !tapOnlyMode) Color(0xFF34D399) else XoAccent,
+                modifier = Modifier.size(20.dp)
+            )
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = if (!hasMicPermission || tapOnlyMode) {
+                        if (isArabic) "وضع اللمس: اضغط على الشاشة للقفز" else "Tap to Jump mode"
+                    } else {
+                        if (isArabic) "مستوى الصوت الحي" else "Live Mic Level"
+                    },
+                    color = XoTextDim,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(8.dp)
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.08f))
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(if (hasMicPermission && !tapOnlyMode) micLevel else 0f)
+                            .fillMaxHeight()
+                            .clip(CircleShape)
+                            .background(
+                                Brush.horizontalGradient(
+                                    listOf(XoAccent, if (micLevel >= voiceThreshold) Color(0xFF34D399) else XoMagenta)
+                                )
+                            )
+                    )
+                }
+            }
+            // Sensitivity button
+            val sensLabel = when (sensitivityLevel) {
+                0 -> if (isArabic) "منخفض" else "Low"
+                2 -> if (isArabic) "عالي" else "High"
+                else -> if (isArabic) "متوسط" else "Med"
+            }
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = XoAccent.copy(alpha = 0.16f),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable {
+                        if (!hasMicPermission) {
+                            tapOnlyMode = false
+                            permLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                        } else {
+                            sensitivityLevel = (sensitivityLevel + 1) % 3
+                        }
+                    }
+            ) {
+                Text(
+                    text = if (!hasMicPermission) (if (isArabic) "إذن المايك" else "Mic Perm")
+                    else (if (isArabic) "حساسية: $sensLabel" else "Sens: $sensLabel"),
+                    color = XoAccent,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                )
+            }
+        }
+
+        Spacer(Modifier.height(10.dp))
+
+        // Game Canvas
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .clip(RoundedCornerShape(22.dp))
+                .background(Brush.verticalGradient(listOf(Color(0xFF070B16), Color(0xFF0F172A))))
+                .border(1.5.dp, XoAccent.copy(alpha = 0.30f), RoundedCornerShape(22.dp))
+                .pointerInput(gameOver) {
+                    detectTapGestures {
+                        if (gameOver) resetGame() else triggerJump(-0.022f)
+                    }
+                }
+        ) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val w = size.width
+                val h = size.height
+                val gapHalfPx = 0.145f * h
+                val pillarWPx = 0.10f * w
+
+                // Subtle neon grid lines
+                for (i in 1..4) {
+                    val y = h * (i / 5f)
+                    drawLine(
+                        color = Color.White.copy(alpha = 0.04f),
+                        start = Offset(0f, y),
+                        end = Offset(w, y),
+                        strokeWidth = 1f
+                    )
+                }
+
+                // Obstacles
+                pillars.forEach { p ->
+                    val px = p.x * w
+                    val gapCenter = p.gapY * h
+                    val topH = (gapCenter - gapHalfPx).coerceAtLeast(0f)
+                    val bottomY = (gapCenter + gapHalfPx).coerceAtMost(h)
+                    val bottomH = (h - bottomY).coerceAtLeast(0f)
+
+                    drawRoundRect(
+                        brush = Brush.verticalGradient(listOf(XoMagenta, Color(0xFF7C3AED))),
+                        topLeft = Offset(px, 0f),
+                        size = Size(pillarWPx, topH),
+                        cornerRadius = CornerRadius(12f, 12f)
+                    )
+                    drawRoundRect(
+                        brush = Brush.verticalGradient(listOf(Color(0xFF7C3AED), XoMagenta)),
+                        topLeft = Offset(px, bottomY),
+                        size = Size(pillarWPx, bottomH),
+                        cornerRadius = CornerRadius(12f, 12f)
+                    )
+                }
+
+                // Neon Bird
+                val bx = 0.24f * w
+                val by = birdY * h
+                val br = 0.038f * w
+                drawCircle(
+                    color = XoAccent.copy(alpha = 0.28f),
+                    radius = br * 1.45f,
+                    center = Offset(bx, by)
+                )
+                drawCircle(
+                    brush = Brush.radialGradient(listOf(Color.White, XoAccent)),
+                    radius = br,
+                    center = Offset(bx, by)
+                )
+                drawCircle(
+                    color = Color.White,
+                    radius = br,
+                    center = Offset(bx, by),
+                    style = Stroke(width = 2.5f)
+                )
+            }
+
+            if (gameOver) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.68f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            if (isArabic) "انتهت اللعبة!" else "Game Over!",
+                            color = Color.White,
+                            fontSize = 26.sp,
+                            fontWeight = FontWeight.Black
+                        )
+                        Text(
+                            if (isArabic) "النتيجة: $score  •  الأفضل: $best" else "Score: $score  •  Best: $best",
+                            color = XoGold,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Button(
+                            onClick = { resetGame() },
+                            colors = ButtonDefaults.buttonColors(containerColor = XoAccent)
+                        ) {
+                            Text(
+                                if (isArabic) "العب مجدداً" else "Play Again",
+                                color = Color(0xFF061018),
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+

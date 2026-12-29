@@ -114,7 +114,8 @@ class PreferencesStore(context: Context) {
         best2048 = prefs.getInt("best_2048", 0),
         snakeHighScore = prefs.getInt("snake_high", 0),
         minesweeperWins = prefs.getInt("ms_wins", 0),
-        minesweeperBestSec = prefs.getInt("ms_best_sec", 0)
+        minesweeperBestSec = prefs.getInt("ms_best_sec", 0),
+        soundJumpBest = prefs.getInt("sound_jump_best", 0)
     )
 
     fun recordXoResult(result: String) {
@@ -154,6 +155,12 @@ class PreferencesStore(context: Context) {
         }
     }
 
+    fun recordSoundJumpScore(score: Int) {
+        if (score > prefs.getInt("sound_jump_best", 0)) {
+            prefs.edit().putInt("sound_jump_best", score).apply()
+        }
+    }
+
     fun recordMinesweeperWin(seconds: Int) {
         val wins = prefs.getInt("ms_wins", 0) + 1
         val best = prefs.getInt("ms_best_sec", 0)
@@ -172,6 +179,7 @@ class PreferencesStore(context: Context) {
             .remove("mem_best")
             .remove("best_2048").remove("snake_high")
             .remove("ms_wins").remove("ms_best_sec")
+            .remove("sound_jump_best")
             .apply()
     }
 }

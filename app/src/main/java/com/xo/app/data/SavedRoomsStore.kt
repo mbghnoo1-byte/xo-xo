@@ -83,7 +83,8 @@ object SavedRoomsStore {
                         lastMessage = o.optString("lastMessage", ""),
                         lastTimestamp = o.optLong("lastTimestamp", 0L),
                         isOwner = o.optBoolean("isOwner", false),
-                        secretPinOrKey = o.optString("secretPinOrKey", "")
+                        secretPinOrKey = o.optString("secretPinOrKey", ""),
+                        avatar = o.optString("avatar", "").ifBlank { null }
                     )
                 )
             }
@@ -106,6 +107,7 @@ object SavedRoomsStore {
                     put("lastTimestamp", r.lastTimestamp)
                     put("isOwner", r.isOwner)
                     put("secretPinOrKey", r.secretPinOrKey)
+                    if (!r.avatar.isNullOrBlank()) put("avatar", r.avatar)
                 })
             }
             val encrypted = encryptString(arr.toString())
@@ -123,11 +125,36 @@ object SavedRoomsStore {
             current[idx] = room.copy(
                 lastMessage = room.lastMessage.ifBlank { prev.lastMessage },
                 lastTimestamp = maxOf(room.lastTimestamp, prev.lastTimestamp),
-                secretPinOrKey = room.secretPinOrKey.ifBlank { prev.secretPinOrKey }
+                secretPinOrKey = room.secretPinOrKey.ifBlank { prev.secretPinOrKey },
+                avatar = room.avatar ?: prev.avatar
             )
         } else {
             current.add(0, room)
         }
+        saveAll(context, current)
+    }
+
+    @Synchronized
+    fun updateRoomInfo(
+        context: Context,
+        roomId: String,
+        name: String? = null,
+        avatar: String? = null,
+        ownerId: String? = null,
+        myUid: String? = null
+    ) {
+        val current = loadRooms(context).toMutableList()
+        val idx = current.indexOfFirst { it.roomId == roomId }
+        if (idx < 0) return
+        val prev = current[idx]
+        val resolvedOwner = ownerId?.ifBlank { null } ?: prev.ownerId
+        val resolvedIsOwner = if (myUid != null && resolvedOwner.isNotBlank()) resolvedOwner == myUid else prev.isOwner
+        current[idx] = prev.copy(
+            name = name?.trim()?.takeIf { it.isNotBlank() } ?: prev.name,
+            avatar = avatar ?: prev.avatar,
+            ownerId = resolvedOwner,
+            isOwner = resolvedIsOwner
+        )
         saveAll(context, current)
     }
 

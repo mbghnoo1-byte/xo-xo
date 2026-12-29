@@ -30,12 +30,17 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Flag
+import androidx.compose.material.icons.rounded.Gamepad
+import androidx.compose.material.icons.rounded.Grid4x4
 import androidx.compose.material.icons.rounded.GridView
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SportsEsports
+import androidx.compose.material.icons.rounded.Timeline
 import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -234,7 +239,14 @@ fun GamesHomeScreen(
                             prefs.recordMemoryMoves(moves)
                             refreshStats()
                         }
-                        3 -> SettingsScreen(
+                        3 -> ArcadeHubScreen(
+                            prefs = prefs,
+                            isArabic = isArabic,
+                            stats = stats,
+                            hazeState = hazeState,
+                            onStatsChanged = { refreshStats() }
+                        )
+                        4 -> SettingsScreen(
                             prefs = prefs,
                             isArabic = isArabic,
                             stats = stats,
@@ -250,6 +262,153 @@ fun GamesHomeScreen(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun ArcadeHubScreen(
+    prefs: PreferencesStore,
+    isArabic: Boolean,
+    stats: GameStats,
+    hazeState: HazeState,
+    onStatsChanged: () -> Unit
+) {
+    var selectedGame by remember { mutableStateOf<String?>(null) }
+
+    when (selectedGame) {
+        "sound_jump" -> {
+            SoundJumpGameScreen(
+                prefs = prefs,
+                isArabic = isArabic,
+                onStatsChanged = onStatsChanged,
+                onBack = { selectedGame = null }
+            )
+            return
+        }
+        "2048" -> {
+            Game2048Screen(
+                prefs = prefs,
+                isArabic = isArabic,
+                onStatsChanged = onStatsChanged,
+                onBack = { selectedGame = null }
+            )
+            return
+        }
+        "snake" -> {
+            SnakeGameScreen(
+                prefs = prefs,
+                isArabic = isArabic,
+                onStatsChanged = onStatsChanged,
+                onBack = { selectedGame = null }
+            )
+            return
+        }
+        "minesweeper" -> {
+            MinesweeperGameScreen(
+                prefs = prefs,
+                isArabic = isArabic,
+                onStatsChanged = onStatsChanged,
+                onBack = { selectedGame = null }
+            )
+            return
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Text(
+            text = if (isArabic) "صالة الألعاب" else "Arcade Games",
+            color = XoTextPrimary,
+            fontSize = 24.sp,
+            fontWeight = FontWeight.Black
+        )
+        Text(
+            text = if (isArabic) "ألعاب نيون سريعة وممتعة" else "Fast neon mini-games",
+            color = XoTextSecondary,
+            fontSize = 13.sp
+        )
+
+        ArcadeGameCard(
+            title = if (isArabic) "طائر الصوت" else "Sound Jump",
+            subtitle = if (isArabic) "اقفز بصوتك عبر المايكروفون • الأفضل: ${stats.soundJumpBest}" else "Jump with your voice • Best: ${stats.soundJumpBest}",
+            icon = Icons.Rounded.Mic,
+            accent = XoPrimary,
+            hazeState = hazeState,
+            onClick = { selectedGame = "sound_jump" }
+        )
+
+        ArcadeGameCard(
+            title = "2048",
+            subtitle = if (isArabic) "ادمج الأرقام للوصول إلى 2048 • الأفضل: ${stats.best2048}" else "Merge tiles to 2048 • Best: ${stats.best2048}",
+            icon = Icons.Rounded.Grid4x4,
+            accent = Color(0xFFFBBF24),
+            hazeState = hazeState,
+            onClick = { selectedGame = "2048" }
+        )
+
+        ArcadeGameCard(
+            title = if (isArabic) "الثعبان النيون" else "Neon Snake",
+            subtitle = if (isArabic) "اجمع النقاط وتجنب الجدران • الأفضل: ${stats.snakeHighScore}" else "Collect orbs & avoid walls • Best: ${stats.snakeHighScore}",
+            icon = Icons.Rounded.Timeline,
+            accent = Color(0xFF34D399),
+            hazeState = hazeState,
+            onClick = { selectedGame = "snake" }
+        )
+
+        ArcadeGameCard(
+            title = if (isArabic) "كاسحة الألغام" else "Minesweeper",
+            subtitle = if (isArabic) "اكشف المربعات الآمنة • الفوز: ${stats.minesweeperWins}" else "Uncover safe tiles • Wins: ${stats.minesweeperWins}",
+            icon = Icons.Rounded.Flag,
+            accent = XoMagenta,
+            hazeState = hazeState,
+            onClick = { selectedGame = "minesweeper" }
+        )
+    }
+}
+
+@Composable
+private fun ArcadeGameCard(
+    title: String,
+    subtitle: String,
+    icon: ImageVector,
+    accent: Color,
+    hazeState: HazeState,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(20.dp))
+            .hazeChild(
+                state = hazeState,
+                style = HazeStyle(tint = XoSurface.copy(alpha = 0.78f), blurRadius = 18.dp)
+            )
+            .background(XoSurface.copy(alpha = 0.75f))
+            .border(1.dp, accent.copy(alpha = 0.28f), RoundedCornerShape(20.dp))
+            .clickable { onClick() }
+            .padding(16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(52.dp)
+                .clip(RoundedCornerShape(16.dp))
+                .background(accent.copy(alpha = 0.16f))
+                .border(1.dp, accent.copy(alpha = 0.35f), RoundedCornerShape(16.dp)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(icon, contentDescription = title, tint = accent, modifier = Modifier.size(28.dp))
+        }
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(title, color = XoTextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+            Text(subtitle, color = XoTextSecondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }

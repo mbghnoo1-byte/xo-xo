@@ -9,7 +9,9 @@ data class CachedRoomSnapshot(
     val messages: List<ChatMessage> = emptyList(),
     val ownerId: String = "",
     val salt: String = "",
-    val createdAt: Long = 0L
+    val createdAt: Long = 0L,
+    val roomName: String = "",
+    val roomAvatar: String? = null
 )
 
 object ChatLocalCache {
@@ -72,7 +74,9 @@ object ChatLocalCache {
                 messages = msgs,
                 ownerId = root.optString("ownerId", ""),
                 salt = root.optString("salt", ""),
-                createdAt = root.optLong("createdAt", 0L)
+                createdAt = root.optLong("createdAt", 0L),
+                roomName = root.optString("roomName", ""),
+                roomAvatar = root.optString("roomAvatar", "").ifBlank { null }
             )
         } catch (_: Exception) {
             null
@@ -85,10 +89,16 @@ object ChatLocalCache {
         messages: List<ChatMessage>,
         ownerId: String = "",
         salt: String = "",
-        createdAt: Long = 0L
+        createdAt: Long = 0L,
+        roomName: String = "",
+        roomAvatar: String? = null
     ) {
         if (roomId.isBlank()) return
         try {
+            val prev = if (roomName.isBlank() || roomAvatar == null) loadRoom(context, roomId) else null
+            val effectiveName = roomName.ifBlank { prev?.roomName ?: "" }
+            val effectiveAvatar = roomAvatar ?: prev?.roomAvatar
+
             val arr = JSONArray()
             val toSave = messages
                 .filter { it.sendStatus == SendStatus.SENT && it.fbKey.isNotBlank() }
@@ -123,6 +133,8 @@ object ChatLocalCache {
                 put("ownerId", ownerId)
                 put("salt", salt)
                 put("createdAt", createdAt)
+                if (effectiveName.isNotBlank()) put("roomName", effectiveName)
+                if (!effectiveAvatar.isNullOrBlank()) put("roomAvatar", effectiveAvatar)
                 put("messages", arr)
             }
             cacheFile(context, roomId).writeText(root.toString(), Charsets.UTF_8)
