@@ -17,15 +17,15 @@ import com.xo.app.MainActivity
 import com.xo.app.R
 import com.xo.app.data.PreferencesStore
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicInteger
 
 object NotificationHelper {
     const val CHANNEL_ID = "xo_game_alerts"
     const val CHANNEL_NAME = "XO Alerts"
     const val SERVICE_CHANNEL_ID = "xo_game_sync"
     const val SERVICE_NOTIFICATION_ID = 7001
+    const val ALERT_NOTIFICATION_ID = 1001
+    private const val ALERT_NOTIFICATION_TAG = "xo_game_alert"
     private const val WORK_NAME = "xo_periodic_alert_check"
-    private val notifCounter = AtomicInteger((System.currentTimeMillis() and 0x7FFF).toInt())
 
     private val arMsgPairs = listOf(
         "XO • جولة جديدة" to "تحدي جديد بانتظارك! هل تقدر تفوز؟",
@@ -133,10 +133,9 @@ object NotificationHelper {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra("open_xo_game_only", true)
         }
-        val uniqueId = notifCounter.incrementAndGet()
         val pi = PendingIntent.getActivity(
             context,
-            uniqueId,
+            ALERT_NOTIFICATION_ID,
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
@@ -147,12 +146,13 @@ object NotificationHelper {
             .setContentText(body)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_EVENT)
+            .setOnlyAlertOnce(true)
             .setAutoCancel(true)
             .setContentIntent(pi)
             .build()
 
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        nm.notify(uniqueId, notif)
+        nm.notify(ALERT_NOTIFICATION_TAG, ALERT_NOTIFICATION_ID, notif)
     }
 
     fun buildServiceNotification(context: Context): Notification {

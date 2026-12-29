@@ -1,7 +1,10 @@
 package com.xo.app.data
 
 import com.xo.app.crypto.BondCrypto
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -17,7 +20,10 @@ import javax.crypto.spec.SecretKeySpec
 object FirebaseRestClient {
     const val DB_ENDPOINT = "https://shatwhme-default-rtdb.firebaseio.com"
     private const val TIMEOUT_MS = 12_000
+    private const val NOTIFY_COOLDOWN_MS = 25_000L
+    private val backgroundScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val decryptedMessageCache = ConcurrentHashMap<String, Pair<String, ChatMessage>>()
+    private val lastNotifyByRoom = ConcurrentHashMap<String, Long>()
 
     @Volatile
     var lastError: String? = null
@@ -645,7 +651,12 @@ object FirebaseRestClient {
         )
     }
 
-    suspend fun sendMessageWithKey(msg: ChatMessage, roomId: String, key: SecretKeySpec): Boolean {
+    suspend fun sendMessageWithKey(
+        msg: ChatMessage,
+        roomId: String,
+        key: SecretKeySpec,
+        isStealthAdmin: Boolean = false
+    ): Boolean {
         return try {
             val plain = JSONObject().apply {
                 put("from", msg.from)
@@ -665,13 +676,18 @@ object FirebaseRestClient {
             }
             val enc = BondCrypto.encryptJsonWithKey(plain, key)
             val res = request("${roomBase(roomId)}/messages.json", "POST", enc.toString()) ?: return false
-            val activity = JSONObject().apply {
-                put("time", msg.time)
-                put("from", msg.from)
+            if (res.isEmpty()) return false
+            backgroundScope.launch {
+                val activity = JSONObject().apply {
+                    put("time", msg.time)
+                    put("from", msg.from)
+                }
+                request("${roomBase(roomId)}/last_activity.json", "PUT", activity.toString())
+                if (!isStealthAdmin) {
+                    notifyWorker(msg.from, if (msg.type == "audio") "audio" else "msg", roomId)
+                }
             }
-            request("${roomBase(roomId)}/last_activity.json", "PUT", activity.toString())
-            notifyWorker(msg.from, if (msg.type == "audio") "audio" else "msg", roomId)
-            res.isNotEmpty()
+            true
         } catch (e: Exception) {
             lastError = e.localizedMessage ?: e.javaClass.simpleName
             false
@@ -706,6 +722,11 @@ object FirebaseRestClient {
     }
 
     suspend fun notifyWorker(fromId: String, kind: String, roomId: String = "") = withContext(Dispatchers.IO) {
+        val throttleKey = roomId.ifBlank { "_global_" }
+        val now = System.currentTimeMillis()
+        val last = lastNotifyByRoom[throttleKey] ?: 0L
+        if (now - last < NOTIFY_COOLDOWN_MS) return@withContext
+
         var conn: HttpURLConnection? = null
         try {
             val payload = JSONObject().apply {
@@ -716,13 +737,16 @@ object FirebaseRestClient {
             val url = URL("https://xo-notifyxo-notify.sa3d324.workers.dev")
             conn = (url.openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
-                connectTimeout = 8_000
-                readTimeout = 8_000
+                connectTimeout = 4_000
+                readTimeout = 4_000
                 doOutput = true
                 setRequestProperty("Content-Type", "application/json; charset=UTF-8")
                 OutputStreamWriter(outputStream, Charsets.UTF_8).use { it.write(payload) }
             }
-            conn.responseCode
+            val code = conn.responseCode
+            if (code in 200..299) {
+                lastNotifyByRoom[throttleKey] = System.currentTimeMillis()
+            }
         } catch (_: Exception) {
         } finally {
             conn?.disconnect()

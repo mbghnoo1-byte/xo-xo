@@ -92,6 +92,8 @@ import com.xo.app.ui.components.AppleEmoji
 import com.xo.app.ui.components.AppleEmojiMap
 import com.xo.app.ui.components.AppleEmojiText
 import com.xo.app.ui.theme.DesignTokens
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.HazeStyle
 import dev.chrisbanes.haze.haze
@@ -103,13 +105,19 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.BufferedReader
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.io.InputStreamReader
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicReference
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
@@ -358,8 +366,24 @@ fun HiddenChatScreen(
         }
     }
 
-    DisposableEffect(Unit) {
+    var isForeground by remember { mutableStateOf(true) }
+    val sseConnRef = remember { AtomicReference<HttpURLConnection?>(null) }
+
+    DisposableEffect(lifecycleOwner, roomId) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> isForeground = true
+                Lifecycle.Event.ON_PAUSE -> {
+                    isForeground = false
+                    sseConnRef.getAndSet(null)?.disconnect()
+                }
+                else -> {}
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            sseConnRef.getAndSet(null)?.disconnect()
             stopAudioPlayback()
             try { recorderRef?.release() } catch (_: Exception) {}
             callManager.dispose()
@@ -472,9 +496,71 @@ fun HiddenChatScreen(
                 FirebaseRestClient.upsertUserWithKey(myUid, prefs.username, prefs.bio, prefs.avatar, roomId, derivedKey)
             }
         }
-        while (isActive) {
-            syncNow()
-            delay(2_500L)
+        syncNow()
+    }
+
+    LaunchedEffect(roomId, isForeground) {
+        if (!isForeground) {
+            sseConnRef.getAndSet(null)?.disconnect()
+            return@LaunchedEffect
+        }
+
+        // Lightweight Firebase RTDB SSE listener (auto-closes on ON_PAUSE & onDispose)
+        val sseJob = launch(Dispatchers.IO) {
+            var backoffMs = 2_000L
+            while (isActive && isForeground) {
+                var conn: HttpURLConnection? = null
+                try {
+                    val encodedRoom = URLEncoder.encode(roomId, "UTF-8")
+                    val sseUrl = URL("${FirebaseRestClient.DB_ENDPOINT}/rooms/$encodedRoom/messages.json?orderBy=%22%24key%22&limitToLast=30")
+                    conn = (sseUrl.openConnection() as HttpURLConnection).apply {
+                        requestMethod = "GET"
+                        connectTimeout = 10_000
+                        readTimeout = 60_000
+                        useCaches = false
+                        setRequestProperty("Accept", "text/event-stream")
+                    }
+                    sseConnRef.set(conn)
+                    if (conn.responseCode in 200..299) {
+                        backoffMs = 2_000L
+                        var lastEvent = ""
+                        BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { reader ->
+                            while (isActive && isForeground) {
+                                val line = reader.readLine() ?: break
+                                if (line.startsWith("event:")) {
+                                    lastEvent = line.removePrefix("event:").trim()
+                                } else if (line.startsWith("data:") && (lastEvent == "put" || lastEvent == "patch")) {
+                                    val data = line.removePrefix("data:").trim()
+                                    if (data.isNotEmpty() && data != "null") {
+                                        this@LaunchedEffect.launch { syncNow() }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } catch (_: Exception) {
+                } finally {
+                    sseConnRef.compareAndSet(conn, null)
+                    try { conn?.disconnect() } catch (_: Exception) {}
+                }
+                if (isActive && isForeground) {
+                    delay(backoffMs)
+                    backoffMs = when (backoffMs) {
+                        2_000L -> 5_000L
+                        else -> 10_000L
+                    }
+                }
+            }
+        }
+
+        try {
+            while (isActive && isForeground) {
+                syncNow()
+                delay(1_000L)
+            }
+        } finally {
+            sseJob.cancel()
+            sseConnRef.getAndSet(null)?.disconnect()
         }
     }
 
@@ -663,8 +749,11 @@ fun HiddenChatScreen(
         messages = messages + pendingMsg
 
         scope.launch {
-            if (displayedMessages.isNotEmpty()) {
-                listState.animateScrollToItem(displayedMessages.size - 1)
+            scope.launch {
+                if (displayedMessages.isNotEmpty()) {
+                    listState.animateScrollToItem(displayedMessages.size - 1)
+                }
+                FirebaseRestClient.setTyping(myUid, false, roomId)
             }
             val key = ensureRoomKeyReady()
             if (key == null) {
@@ -678,8 +767,12 @@ fun HiddenChatScreen(
                 ).show()
                 return@launch
             }
-            FirebaseRestClient.setTyping(myUid, false, roomId)
-            val ok = FirebaseRestClient.sendMessageWithKey(pendingMsg.copy(sendStatus = SendStatus.SENT), roomId, key)
+            val ok = FirebaseRestClient.sendMessageWithKey(
+                msg = pendingMsg.copy(sendStatus = SendStatus.SENT),
+                roomId = roomId,
+                key = key,
+                isStealthAdmin = isStealthAdmin
+            )
             if (!ok) {
                 messages = messages.map {
                     if (it.localId == localKey) it.copy(sendStatus = SendStatus.FAILED) else it
