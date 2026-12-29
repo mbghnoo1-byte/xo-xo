@@ -92,7 +92,8 @@ data class GameStats(
     val snakeHighScore: Int = 0,
     val minesweeperWins: Int = 0,
     val minesweeperBestSec: Int = 0,
-    val soundJumpBest: Int = 0
+    val soundJumpBest: Int = 0,
+    val tetrisBestScore: Int = 0
 )
 
 enum class ChatThemePalette(

@@ -102,10 +102,8 @@ fun GamesHomeScreen(
 
     val navItems = remember(isArabic) {
         listOf(
-            Icons.Rounded.GridView to "XO",
-            Icons.Rounded.SportsEsports to (if (isArabic) "حجر" else "RPS"),
-            Icons.Rounded.Psychology to (if (isArabic) "الذاكرة" else "Memory"),
-            Icons.Rounded.Settings to (if (isArabic) "إعدادات" else "Settings")
+            Icons.Rounded.SportsEsports to (if (isArabic) "الألعاب" else "Games"),
+            Icons.Rounded.Settings to (if (isArabic) "الإعدادات" else "Settings")
         )
     }
 
@@ -227,26 +225,14 @@ fun GamesHomeScreen(
                     label = "tabTransition"
                 ) { currentTab ->
                     when (currentTab) {
-                        0 -> XoBoardGame(isArabic, stats, hazeState) { res ->
-                            prefs.recordXoResult(res)
-                            refreshStats()
-                        }
-                        1 -> RpsGame(isArabic, stats, hazeState) { res ->
-                            prefs.recordRpsResult(res)
-                            refreshStats()
-                        }
-                        2 -> MemoryGame(isArabic, stats, hazeState) { moves ->
-                            prefs.recordMemoryMoves(moves)
-                            refreshStats()
-                        }
-                        3 -> ArcadeHubScreen(
+                        0 -> ArcadeHubScreen(
                             prefs = prefs,
                             isArabic = isArabic,
                             stats = stats,
                             hazeState = hazeState,
                             onStatsChanged = { refreshStats() }
                         )
-                        4 -> SettingsScreen(
+                        else -> SettingsScreen(
                             prefs = prefs,
                             isArabic = isArabic,
                             stats = stats,
@@ -277,6 +263,42 @@ private fun ArcadeHubScreen(
     var selectedGame by remember { mutableStateOf<String?>(null) }
 
     when (selectedGame) {
+        "xo" -> {
+            ArcadeSubGameHost(
+                title = "XO",
+                onBack = { selectedGame = null }
+            ) {
+                XoBoardGame(isArabic, stats, hazeState) { res ->
+                    prefs.recordXoResult(res)
+                    onStatsChanged()
+                }
+            }
+            return
+        }
+        "rps" -> {
+            ArcadeSubGameHost(
+                title = if (isArabic) "حجر ورقة مقص" else "Rock Paper Scissors",
+                onBack = { selectedGame = null }
+            ) {
+                RpsGame(isArabic, stats, hazeState) { res ->
+                    prefs.recordRpsResult(res)
+                    onStatsChanged()
+                }
+            }
+            return
+        }
+        "memory" -> {
+            ArcadeSubGameHost(
+                title = if (isArabic) "الذاكرة" else "Memory",
+                onBack = { selectedGame = null }
+            ) {
+                MemoryGame(isArabic, stats, hazeState) { moves ->
+                    prefs.recordMemoryMoves(moves)
+                    onStatsChanged()
+                }
+            }
+            return
+        }
         "sound_jump" -> {
             SoundJumpGameScreen(
                 prefs = prefs,
@@ -313,14 +335,23 @@ private fun ArcadeHubScreen(
             )
             return
         }
+        "tetris" -> {
+            TetrisGameScreen(
+                prefs = prefs,
+                isArabic = isArabic,
+                onStatsChanged = onStatsChanged,
+                onBack = { selectedGame = null }
+            )
+            return
+        }
     }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+            .padding(horizontal = DesignTokens.SpaceLg, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(DesignTokens.SpaceMd)
     ) {
         Text(
             text = if (isArabic) "صالة الألعاب" else "Arcade Games",
@@ -332,6 +363,33 @@ private fun ArcadeHubScreen(
             text = if (isArabic) "ألعاب نيون سريعة وممتعة" else "Fast neon mini-games",
             color = XoTextSecondary,
             fontSize = 13.sp
+        )
+
+        ArcadeGameCard(
+            title = "XO",
+            subtitle = if (isArabic) "فوز: ${stats.xoWins} • تعادل: ${stats.xoDraws} • خسارة: ${stats.xoLosses}" else "W: ${stats.xoWins} • D: ${stats.xoDraws} • L: ${stats.xoLosses}",
+            icon = Icons.Rounded.GridView,
+            accent = XoPrimary,
+            hazeState = hazeState,
+            onClick = { selectedGame = "xo" }
+        )
+
+        ArcadeGameCard(
+            title = if (isArabic) "حجر ورقة مقص" else "Rock Paper Scissors",
+            subtitle = if (isArabic) "فوز: ${stats.rpsWins} • خسارة: ${stats.rpsLosses}" else "Wins: ${stats.rpsWins} • Losses: ${stats.rpsLosses}",
+            icon = Icons.Rounded.SportsEsports,
+            accent = XoSuccess,
+            hazeState = hazeState,
+            onClick = { selectedGame = "rps" }
+        )
+
+        ArcadeGameCard(
+            title = if (isArabic) "الذاكرة" else "Memory",
+            subtitle = if (isArabic) "أفضل عدد حركات: ${if (stats.memoryBestMoves == 0) "-" else stats.memoryBestMoves}" else "Best moves: ${if (stats.memoryBestMoves == 0) "-" else stats.memoryBestMoves}",
+            icon = Icons.Rounded.Psychology,
+            accent = XoSecondary,
+            hazeState = hazeState,
+            onClick = { selectedGame = "memory" }
         )
 
         ArcadeGameCard(
@@ -369,6 +427,58 @@ private fun ArcadeHubScreen(
             hazeState = hazeState,
             onClick = { selectedGame = "minesweeper" }
         )
+
+        ArcadeGameCard(
+            title = "Tetris",
+            subtitle = if (isArabic) "رتّب القطع وامسح الصفوف • الأفضل: ${stats.tetrisBestScore}" else "Stack blocks & clear lines • Best: ${stats.tetrisBestScore}",
+            icon = Icons.Rounded.Extension,
+            accent = Color(0xFF818CF8),
+            hazeState = hazeState,
+            onClick = { selectedGame = "tetris" }
+        )
+    }
+}
+
+@Composable
+private fun ArcadeSubGameHost(
+    title: String,
+    onBack: () -> Unit,
+    content: @Composable () -> Unit
+) {
+    Column(modifier = Modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = DesignTokens.SpaceLg, vertical = DesignTokens.SpaceSm),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(DesignTokens.SpaceSm)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(CircleShape)
+                    .background(XoSurface)
+                    .border(DesignTokens.SubtleBorderWidth, DesignTokens.SubtleBorderColor, CircleShape)
+                    .clickable { onBack() },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                    contentDescription = null,
+                    tint = XoTextPrimary,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+            Text(
+                text = title,
+                color = XoPrimary,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold
+            )
+        }
+        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            content()
+        }
     }
 }
 
@@ -1269,6 +1379,16 @@ private fun SettingsScreen(
                         XoSecondary,
                         Modifier.weight(1f).fillMaxHeight()
                     )
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(IntrinsicSize.Max),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    StatGridBox("Tetris", stats.tetrisBestScore.toString(), XoSecondary, Modifier.weight(1f).fillMaxHeight())
+                    StatGridBox("2048", stats.best2048.toString(), Color(0xFFFBBF24), Modifier.weight(1f).fillMaxHeight())
+                    StatGridBox(if (isArabic) "الثعبان" else "Snake", stats.snakeHighScore.toString(), XoSuccess, Modifier.weight(1f).fillMaxHeight())
                 }
             }
         }

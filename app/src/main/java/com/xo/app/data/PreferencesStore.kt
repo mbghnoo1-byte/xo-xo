@@ -115,7 +115,8 @@ class PreferencesStore(context: Context) {
         snakeHighScore = prefs.getInt("snake_high", 0),
         minesweeperWins = prefs.getInt("ms_wins", 0),
         minesweeperBestSec = prefs.getInt("ms_best_sec", 0),
-        soundJumpBest = prefs.getInt("sound_jump_best", 0)
+        soundJumpBest = prefs.getInt("sound_jump_best", 0),
+        tetrisBestScore = prefs.getInt("tetris_best", 0)
     )
 
     fun recordXoResult(result: String) {
@@ -161,6 +162,12 @@ class PreferencesStore(context: Context) {
         }
     }
 
+    fun recordTetrisScore(score: Int) {
+        if (score > prefs.getInt("tetris_best", 0)) {
+            prefs.edit().putInt("tetris_best", score).apply()
+        }
+    }
+
     fun recordMinesweeperWin(seconds: Int) {
         val wins = prefs.getInt("ms_wins", 0) + 1
         val best = prefs.getInt("ms_best_sec", 0)
@@ -180,6 +187,7 @@ class PreferencesStore(context: Context) {
             .remove("best_2048").remove("snake_high")
             .remove("ms_wins").remove("ms_best_sec")
             .remove("sound_jump_best")
+            .remove("tetris_best")
             .apply()
     }
 }
