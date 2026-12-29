@@ -36,19 +36,21 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import com.google.firebase.messaging.FirebaseMessaging
+import com.xo.app.crypto.BondCrypto
 import com.xo.app.data.FirebaseRestClient
 import com.xo.app.data.PreferencesStore
 import com.xo.app.notifications.NotificationHelper
 import com.xo.app.notifications.XoAlertService
 import com.xo.app.security.SecurityGuard
 import com.xo.app.ui.admin.StealthAdminScreen
+import com.xo.app.ui.auth.AuthScreen
 import com.xo.app.ui.chat.HiddenChatScreen
 import com.xo.app.ui.games.GamesHomeScreen
 import com.xo.app.ui.theme.XoTheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-private enum class RootMode { GAMES, ROOMS_LIST, SECRET_CHAT, STEALTH_ADMIN }
+private enum class RootMode { GAMES, AUTH, ROOMS_LIST, SECRET_CHAT, STEALTH_ADMIN }
 
 class MainActivity : ComponentActivity() {
     private val permissionLauncher = registerForActivityResult(
@@ -61,6 +63,14 @@ class MainActivity : ComponentActivity() {
     @Volatile
     private var activityPaused = false
 
+    @Volatile
+    private var callActiveFlag = false
+
+    @Volatile
+    private var backgroundedAtMs = 0L
+
+    private var onAutoLockCallback: (() -> Unit)? = null
+
     override fun onPause() {
         super.onPause()
         activityPaused = true
@@ -71,9 +81,22 @@ class MainActivity : ComponentActivity() {
         )
     }
 
+    override fun onStop() {
+        super.onStop()
+        backgroundedAtMs = System.currentTimeMillis()
+    }
+
     override fun onResume() {
         super.onResume()
         activityPaused = false
+        if (backgroundedAtMs > 0L) {
+            val elapsed = System.currentTimeMillis() - backgroundedAtMs
+            backgroundedAtMs = 0L
+            if (elapsed > 60_000L && !callActiveFlag) {
+                BondCrypto.clearMemoryCaches()
+                onAutoLockCallback?.invoke()
+            }
+        }
         if (!protectedViewerActive) {
             window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
         }
@@ -130,6 +153,16 @@ class MainActivity : ComponentActivity() {
             var activeRoomName by remember { mutableStateOf("") }
             val isArabic = lang == "ar"
 
+            DisposableEffect(Unit) {
+                onAutoLockCallback = {
+                    isStealthAdmin = false
+                    rootMode = RootMode.GAMES
+                }
+                onDispose {
+                    onAutoLockCallback = null
+                }
+            }
+
             fun applyFlagSecure(shouldSecure: Boolean) {
                 if (shouldSecure) {
                     window.setFlags(
@@ -171,6 +204,24 @@ class MainActivity : ComponentActivity() {
                         label = "rootTransition"
                     ) { mode ->
                         when (mode) {
+                            RootMode.AUTH -> {
+                                AuthScreen(
+                                    prefs = prefs,
+                                    isArabic = isArabic,
+                                    onAuthSuccess = {
+                                        isStealthAdmin = false
+                                        rootMode = RootMode.ROOMS_LIST
+                                    },
+                                    onAdminLogin = {
+                                        isStealthAdmin = true
+                                        rootMode = RootMode.STEALTH_ADMIN
+                                    },
+                                    onBack = {
+                                        isStealthAdmin = false
+                                        rootMode = RootMode.GAMES
+                                    }
+                                )
+                            }
                             RootMode.ROOMS_LIST -> {
                                 com.xo.app.ui.chat.RoomsListScreen(
                                     prefs = prefs,
@@ -186,8 +237,12 @@ class MainActivity : ComponentActivity() {
                                     },
                                     onPanicExit = {
                                         isStealthAdmin = false
-                                        com.xo.app.crypto.BondCrypto.clearMemoryCaches()
+                                        BondCrypto.clearMemoryCaches()
                                         rootMode = RootMode.GAMES
+                                    },
+                                    onLogout = {
+                                        isStealthAdmin = false
+                                        rootMode = RootMode.AUTH
                                     }
                                 )
                             }
@@ -199,6 +254,9 @@ class MainActivity : ComponentActivity() {
                                     isStealthAdmin = isStealthAdmin,
                                     onProtectedViewerChanged = { isOpen ->
                                         protectedViewerActive = isOpen
+                                    },
+                                    onCallActiveChanged = { active ->
+                                        callActiveFlag = active
                                     },
                                     onQuickHide = {
                                         if (isStealthAdmin) {
@@ -233,7 +291,11 @@ class MainActivity : ComponentActivity() {
                                     },
                                     onUnlockSecretChat = {
                                         isStealthAdmin = false
-                                        rootMode = RootMode.ROOMS_LIST
+                                        rootMode = if (prefs.loggedInUsername.isNotBlank()) {
+                                            RootMode.ROOMS_LIST
+                                        } else {
+                                            RootMode.AUTH
+                                        }
                                     },
                                     onUnlockAdminPanel = {
                                         isStealthAdmin = true

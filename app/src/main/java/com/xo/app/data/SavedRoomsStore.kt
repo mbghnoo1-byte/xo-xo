@@ -187,4 +187,12 @@ object SavedRoomsStore {
         val current = loadRooms(context).filterNot { it.roomId == roomId }
         saveAll(context, current)
     }
+
+    @Synchronized
+    fun clearAll(context: Context) {
+        try {
+            File(context.filesDir, FILE_NAME).delete()
+        } catch (_: Exception) {
+        }
+    }
 }

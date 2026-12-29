@@ -11,6 +11,44 @@ class PreferencesStore(context: Context) {
         const val DEFAULT_PIN = "1201"
         private const val MAX_ATTEMPTS = 5
         private const val LOCK_DURATION_MS = 60_000L
+        private const val AUTH_LOCK_DURATION_MS = 30_000L
+    }
+
+    var loggedInUsername: String
+        get() = prefs.getString("logged_in_username", "") ?: ""
+        set(value) = prefs.edit().putString("logged_in_username", value.trim().lowercase()).apply()
+
+    fun getAuthLockRemainingMs(): Long {
+        val lockUntil = prefs.getLong("auth_lock_until", 0L)
+        val rem = lockUntil - System.currentTimeMillis()
+        return if (rem > 0L) rem else 0L
+    }
+
+    fun recordAuthFailure(): Long {
+        val fails = prefs.getInt("auth_fails", 0) + 1
+        val lockUntil = if (fails >= MAX_ATTEMPTS) System.currentTimeMillis() + AUTH_LOCK_DURATION_MS else 0L
+        prefs.edit()
+            .putInt("auth_fails", if (fails >= MAX_ATTEMPTS) 0 else fails)
+            .putLong("auth_lock_until", lockUntil)
+            .apply()
+        return if (lockUntil > 0L) AUTH_LOCK_DURATION_MS else 0L
+    }
+
+    fun resetAuthFailures() {
+        prefs.edit().putInt("auth_fails", 0).putLong("auth_lock_until", 0L).apply()
+    }
+
+    fun clearAccountSession() {
+        prefs.edit()
+            .remove("logged_in_username")
+            .remove("username")
+            .remove("bio")
+            .remove("avatar")
+            .remove("room_id")
+            .remove("room_pin")
+            .remove("auth_fails")
+            .remove("auth_lock_until")
+            .apply()
     }
 
     var language: String

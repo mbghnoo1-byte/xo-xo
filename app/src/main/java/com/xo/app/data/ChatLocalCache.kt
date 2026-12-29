@@ -151,3 +151,14 @@ fun deleteRoomLocalCache(context: Context, roomId: String) {
     } catch (_: Exception) {
     }
 }
+
+fun clearAllRoomLocalCaches(context: Context) {
+    try {
+        context.filesDir.listFiles()?.forEach { file ->
+            if (file.name.startsWith("xo_room_cache_") && file.name.endsWith(".json")) {
+                file.delete()
+            }
+        }
+    } catch (_: Exception) {
+    }
+}

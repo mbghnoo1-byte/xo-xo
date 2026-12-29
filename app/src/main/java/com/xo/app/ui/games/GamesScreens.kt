@@ -21,7 +21,9 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
+import androidx.compose.material.ripple.rememberRipple
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.rememberScrollState
@@ -461,7 +463,10 @@ private fun ArcadeSubGameHost(
                     .clip(CircleShape)
                     .background(XoSurface)
                     .border(DesignTokens.SubtleBorderWidth, DesignTokens.SubtleBorderColor, CircleShape)
-                    .clickable { onBack() },
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = rememberRipple(bounded = true)
+                    ) { onBack() },
                 contentAlignment = Alignment.Center
             ) {
                 Icon(

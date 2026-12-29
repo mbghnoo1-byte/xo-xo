@@ -3,6 +3,7 @@ package com.xo.app.data
 import com.xo.app.crypto.BondCrypto
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.InputStreamReader
@@ -511,27 +512,40 @@ object FirebaseRestClient {
         return map
     }
 
-    suspend fun fetchPinned(roomId: String): PinnedMessage? {
+    suspend fun fetchPinnedWithKey(roomId: String, key: SecretKeySpec): PinnedMessage? {
         val raw = request("${roomBase(roomId)}/pinned.json") ?: return null
         if (raw.trim() == "null") return null
         return try {
             val obj = JSONObject(raw)
-            PinnedMessage(obj.optString("fbKey", ""), obj.optString("text", ""), obj.optString("from", ""))
+            val fbKey = obj.optString("fbKey", "")
+            val from = obj.optString("from", "")
+            val textEnc = obj.optJSONObject("textEnc")
+            val text = if (textEnc != null) {
+                BondCrypto.decryptJsonWithKey(textEnc, key)?.optString("text", "") ?: ""
+            } else {
+                obj.optString("text", "")
+            }
+            if (text.isBlank()) null else PinnedMessage(fbKey, text, from)
         } catch (_: Exception) {
             null
         }
     }
 
-    suspend fun setPinned(pin: PinnedMessage?, roomId: String) {
+    suspend fun setPinnedWithKey(pin: PinnedMessage?, roomId: String, key: SecretKeySpec): Boolean {
         val path = "${roomBase(roomId)}/pinned.json"
-        if (pin == null) request(path, "DELETE")
-        else {
+        return if (pin == null) {
+            request(path, "DELETE") != null
+        } else {
+            val textEnc = BondCrypto.encryptJsonWithKey(
+                JSONObject().apply { put("text", pin.text.take(200)) },
+                key
+            )
             val obj = JSONObject().apply {
                 put("fbKey", pin.fbKey)
-                put("text", pin.text.take(200))
                 put("from", pin.from)
+                put("textEnc", textEnc)
             }
-            request(path, "PUT", obj.toString())
+            request(path, "PUT", obj.toString()) != null
         }
     }
 
@@ -888,4 +902,247 @@ object FirebaseRestClient {
         }
         return result
     }
+
+    // === Encrypted Account System (accounts/{usernameNormalized}.json) ===
+
+    enum class AccountAuthStatus { SUCCESS, ALREADY_EXISTS, NOT_FOUND, WRONG_PASSWORD, NETWORK_ERROR }
+
+    data class AccountAuthResult(
+        val status: AccountAuthStatus,
+        val uid: String = "",
+        val displayName: String = "",
+        val avatar: String? = null,
+        val savedRooms: List<SavedRoom> = emptyList(),
+        val profileKey: SecretKeySpec? = null,
+        val error: String? = null
+    )
+
+    private fun serializeSavedRooms(rooms: List<SavedRoom>): JSONObject {
+        val arr = JSONArray()
+        rooms.forEach { r ->
+            arr.put(JSONObject().apply {
+                put("roomId", r.roomId)
+                put("name", r.name)
+                put("ownerId", r.ownerId)
+                put("lastMessage", r.lastMessage)
+                put("lastTimestamp", r.lastTimestamp)
+                put("isOwner", r.isOwner)
+                put("secretPinOrKey", r.secretPinOrKey)
+                if (!r.avatar.isNullOrBlank()) put("avatar", r.avatar)
+            })
+        }
+        return JSONObject().apply { put("rooms", arr) }
+    }
+
+    private fun deserializeSavedRooms(obj: JSONObject?): List<SavedRoom> {
+        if (obj == null) return emptyList()
+        val arr = obj.optJSONArray("rooms") ?: return emptyList()
+        val list = ArrayList<SavedRoom>(arr.length())
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val roomId = o.optString("roomId", "")
+            if (roomId.isBlank()) continue
+            list.add(
+                SavedRoom(
+                    roomId = roomId,
+                    name = o.optString("name", "غرفة"),
+                    ownerId = o.optString("ownerId", ""),
+                    lastMessage = o.optString("lastMessage", ""),
+                    lastTimestamp = o.optLong("lastTimestamp", 0L),
+                    isOwner = o.optBoolean("isOwner", false),
+                    secretPinOrKey = o.optString("secretPinOrKey", ""),
+                    avatar = o.optString("avatar", "").ifBlank { null }
+                )
+            )
+        }
+        return list.sortedByDescending { it.lastTimestamp }
+    }
+
+    suspend fun registerAccount(
+        usernameNormalized: String,
+        password: String,
+        uid: String,
+        displayName: String,
+        avatarBase64: String? = null,
+        savedRooms: List<SavedRoom> = emptyList()
+    ): AccountAuthResult {
+        val checkRaw = request("accounts/${encPath(usernameNormalized)}.json")
+            ?: return AccountAuthResult(AccountAuthStatus.NETWORK_ERROR, error = lastError ?: "Network error")
+        val trimmed = checkRaw.trim()
+        if (lastHttpCode != 200) {
+            return AccountAuthResult(AccountAuthStatus.NETWORK_ERROR, error = lastError ?: "HTTP $lastHttpCode")
+        }
+        if (trimmed != "null" && trimmed.isNotEmpty()) {
+            return AccountAuthResult(AccountAuthStatus.ALREADY_EXISTS)
+        }
+
+        val salt = BondCrypto.generateSaltB64()
+        val keys = BondCrypto.deriveAccountKeys(password, salt)
+        val now = System.currentTimeMillis()
+        val displayNameEnc = BondCrypto.encryptJsonWithKey(
+            JSONObject().apply { put("name", displayName.trim().take(40)) },
+            keys.profileKey
+        )
+        val savedRoomsEnc = BondCrypto.encryptJsonWithKey(serializeSavedRooms(savedRooms), keys.profileKey)
+        val payload = JSONObject().apply {
+            put("uid", uid)
+            put("salt", salt)
+            put("passwordHash", keys.passwordHash)
+            put("createdAt", now)
+            put("lastLoginAt", now)
+            put("displayNameEnc", displayNameEnc)
+            if (!avatarBase64.isNullOrBlank()) {
+                val avatarEnc = BondCrypto.encryptJsonWithKey(
+                    JSONObject().apply { put("avatar", avatarBase64) },
+                    keys.profileKey
+                )
+                put("avatarEnc", avatarEnc)
+            }
+            put("savedRoomsEnc", savedRoomsEnc)
+        }
+        val putRes = request("accounts/${encPath(usernameNormalized)}.json", "PUT", payload.toString())
+            ?: return AccountAuthResult(AccountAuthStatus.NETWORK_ERROR, error = lastError ?: "Failed to create account")
+        if (putRes.isBlank()) {
+            return AccountAuthResult(AccountAuthStatus.NETWORK_ERROR, error = "Empty response")
+        }
+        return AccountAuthResult(
+            status = AccountAuthStatus.SUCCESS,
+            uid = uid,
+            displayName = displayName.trim().take(40),
+            avatar = avatarBase64,
+            savedRooms = savedRooms,
+            profileKey = keys.profileKey
+        )
+    }
+
+    suspend fun loginAccount(usernameNormalized: String, password: String): AccountAuthResult {
+        val raw = request("accounts/${encPath(usernameNormalized)}.json")
+            ?: return AccountAuthResult(AccountAuthStatus.NETWORK_ERROR, error = lastError ?: "Network error")
+        val trimmed = raw.trim()
+        if (lastHttpCode != 200) {
+            return AccountAuthResult(AccountAuthStatus.NETWORK_ERROR, error = lastError ?: "HTTP $lastHttpCode")
+        }
+        if (trimmed == "null" || trimmed.isEmpty()) {
+            return AccountAuthResult(AccountAuthStatus.NOT_FOUND)
+        }
+        return try {
+            val obj = JSONObject(trimmed)
+            val uid = obj.optString("uid", "")
+            val salt = obj.optString("salt", "")
+            val passwordHash = obj.optString("passwordHash", "")
+            if (uid.isBlank() || salt.isBlank() || passwordHash.isBlank()) {
+                return AccountAuthResult(AccountAuthStatus.NETWORK_ERROR, error = "Corrupt account data")
+            }
+            if (!BondCrypto.verifyPasswordHash(password, salt, passwordHash)) {
+                return AccountAuthResult(AccountAuthStatus.WRONG_PASSWORD)
+            }
+            val keys = BondCrypto.deriveAccountKeys(password, salt)
+            val displayName = BondCrypto.decryptJsonWithKey(obj.optJSONObject("displayNameEnc"), keys.profileKey)
+                ?.optString("name", "")?.ifBlank { usernameNormalized } ?: usernameNormalized
+            val avatar = obj.optJSONObject("avatarEnc")?.let {
+                BondCrypto.decryptJsonWithKey(it, keys.profileKey)?.optString("avatar", "")?.ifBlank { null }
+            }
+            val rooms = deserializeSavedRooms(
+                BondCrypto.decryptJsonWithKey(obj.optJSONObject("savedRoomsEnc"), keys.profileKey)
+            )
+            val patchObj = JSONObject().apply { put("lastLoginAt", System.currentTimeMillis()) }
+            request("accounts/${encPath(usernameNormalized)}.json", "PATCH", patchObj.toString())
+
+            AccountAuthResult(
+                status = AccountAuthStatus.SUCCESS,
+                uid = uid,
+                displayName = displayName,
+                avatar = avatar,
+                savedRooms = rooms,
+                profileKey = keys.profileKey
+            )
+        } catch (e: Exception) {
+            AccountAuthResult(AccountAuthStatus.NETWORK_ERROR, error = e.localizedMessage ?: "Parse error")
+        }
+    }
+
+    suspend fun patchAccountProfile(
+        usernameNormalized: String,
+        profileKey: SecretKeySpec,
+        displayName: String,
+        avatarBase64: String?
+    ): Boolean {
+        if (usernameNormalized.isBlank() || usernameNormalized == "1") return false
+        val displayNameEnc = BondCrypto.encryptJsonWithKey(
+            JSONObject().apply { put("name", displayName.trim().take(40)) },
+            profileKey
+        )
+        val body = JSONObject().apply {
+            put("displayNameEnc", displayNameEnc)
+            if (!avatarBase64.isNullOrBlank()) {
+                val avatarEnc = BondCrypto.encryptJsonWithKey(
+                    JSONObject().apply { put("avatar", avatarBase64) },
+                    profileKey
+                )
+                put("avatarEnc", avatarEnc)
+            } else {
+                put("avatarEnc", JSONObject.NULL)
+            }
+        }.toString()
+        return request("accounts/${encPath(usernameNormalized)}.json", "PATCH", body) != null
+    }
+
+    suspend fun patchAccountSavedRooms(
+        usernameNormalized: String,
+        profileKey: SecretKeySpec,
+        rooms: List<SavedRoom>
+    ): Boolean {
+        if (usernameNormalized.isBlank() || usernameNormalized == "1") return false
+        val savedRoomsEnc = BondCrypto.encryptJsonWithKey(serializeSavedRooms(rooms), profileKey)
+        val body = JSONObject().apply {
+            put("savedRoomsEnc", savedRoomsEnc)
+        }.toString()
+        return request("accounts/${encPath(usernameNormalized)}.json", "PATCH", body) != null
+    }
+
+    // === Admin User '1' Account & Wipe Controls ===
+
+    suspend fun fetchAllAccounts(): List<AdminAccountSummary> {
+        val raw = request("accounts.json") ?: return emptyList()
+        if (raw.trim() == "null" || raw.isBlank()) return emptyList()
+        val list = mutableListOf<AdminAccountSummary>()
+        try {
+            val root = JSONObject(raw)
+            val keys = root.keys()
+            while (keys.hasNext()) {
+                val uname = keys.next()
+                if (uname == "1") continue
+                val obj = root.optJSONObject(uname) ?: continue
+                list.add(
+                    AdminAccountSummary(
+                        username = uname,
+                        uid = obj.optString("uid", ""),
+                        createdAt = obj.optLong("createdAt", 0L),
+                        lastLoginAt = obj.optLong("lastLoginAt", 0L)
+                    )
+                )
+            }
+        } catch (_: Exception) {
+        }
+        return list.sortedByDescending { it.lastLoginAt }
+    }
+
+    suspend fun deleteAccount(usernameNormalized: String): Boolean {
+        if (usernameNormalized == "1") return false
+        return request("accounts/${encPath(usernameNormalized)}.json", "DELETE") != null
+    }
+
+    suspend fun deleteAllNormalAccounts(): Boolean {
+        val accounts = fetchAllAccounts()
+        var allOk = true
+        for (acc in accounts) {
+            if (acc.username != "1") {
+                if (!deleteAccount(acc.username)) allOk = false
+            }
+        }
+        return allOk
+    }
+
+    suspend fun deleteAllRooms(): Boolean =
+        request("rooms.json", "DELETE") != null
 }

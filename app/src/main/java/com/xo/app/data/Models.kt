@@ -80,6 +80,13 @@ data class AdminRoomSummary(
     val adminKey: JSONObject? = null
 )
 
+data class AdminAccountSummary(
+    val username: String,
+    val uid: String = "",
+    val createdAt: Long = 0L,
+    val lastLoginAt: Long = 0L
+)
+
 data class GameStats(
     val xoWins: Int = 0,
     val xoLosses: Int = 0,

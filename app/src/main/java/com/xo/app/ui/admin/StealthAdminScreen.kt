@@ -8,6 +8,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -24,6 +25,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.xo.app.crypto.BondCrypto
+import com.xo.app.data.AdminAccountSummary
 import com.xo.app.data.AdminRoomSummary
 import com.xo.app.data.ChatMessage
 import com.xo.app.data.ChatUser
@@ -44,6 +46,8 @@ fun StealthAdminScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var rooms by remember { mutableStateOf<List<AdminRoomSummary>>(emptyList()) }
+    var accounts by remember { mutableStateOf<List<AdminAccountSummary>>(emptyList()) }
+    var adminTab by remember { mutableIntStateOf(0) } // 0 = rooms, 1 = accounts
     var searchQuery by remember { mutableStateOf("") }
     var loading by remember { mutableStateOf(true) }
     var statusMsg by remember { mutableStateOf("") }
@@ -55,12 +59,17 @@ fun StealthAdminScreen(
     var loadingRoom by remember { mutableStateOf(false) }
     var showMembersDialog by remember { mutableStateOf(false) }
     var showDeleteRoomConfirm by remember { mutableStateOf(false) }
+    var roomToDelete by remember { mutableStateOf<AdminRoomSummary?>(null) }
+    var accountToDelete by remember { mutableStateOf<AdminAccountSummary?>(null) }
     var showClearChatConfirm by remember { mutableStateOf(false) }
+    var showWipeStep1 by remember { mutableStateOf(false) }
+    var pendingWipeMode by remember { mutableIntStateOf(0) } // 1 = accounts only, 2 = accounts + all rooms
 
     fun loadRooms() {
         scope.launch {
             loading = true
             rooms = FirebaseRestClient.fetchAllRooms()
+            accounts = FirebaseRestClient.fetchAllAccounts()
             loading = false
         }
     }
@@ -128,6 +137,15 @@ fun StealthAdminScreen(
         }
     }
 
+    val filteredAccounts = remember(accounts, searchQuery) {
+        val q = searchQuery.trim().lowercase()
+        if (q.isEmpty()) accounts
+        else accounts.filter {
+            it.username.lowercase().contains(q) ||
+                it.uid.lowercase().contains(q)
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -151,7 +169,7 @@ fun StealthAdminScreen(
             Column(Modifier.weight(1f)) {
                 Text(
                     if (selectedRoom == null) {
-                        if (isArabic) "لوحة الإدارة المخفية" else "Stealth Admin Panel"
+                        if (isArabic) "لوحة الإدارة المخفية (1)" else "Stealth Admin Panel (1)"
                     } else {
                         "🕵️ ${selectedRoom!!.roomId}"
                     },
@@ -217,7 +235,7 @@ fun StealthAdminScreen(
         }
 
         if (selectedRoom == null) {
-            // Search & Cleanup bar
+            // Search, Tabs & Mass Wipe bar
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -227,7 +245,7 @@ fun StealthAdminScreen(
                 OutlinedTextField(
                     value = searchQuery,
                     onValueChange = { searchQuery = it },
-                    placeholder = { Text(if (isArabic) "بحث بالمعرّف أو اسم المنشئ..." else "Search by room ID or owner...", fontSize = 13.sp) },
+                    placeholder = { Text(if (isArabic) "بحث في الغرف أو الحسابات..." else "Search rooms or accounts...", fontSize = 13.sp) },
                     leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = Color(0xFF38BDF8)) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
@@ -238,24 +256,71 @@ fun StealthAdminScreen(
                         unfocusedTextColor = Color.White
                     )
                 )
-                Button(
-                    onClick = {
-                        scope.launch {
-                            val ok = FirebaseRestClient.cleanupLegacyPublicChat()
-                            statusMsg = if (ok) {
-                                if (isArabic) "تم تنظيف بيانات public_chat القديمة" else "Legacy public_chat cleaned"
-                            } else {
-                                FirebaseRestClient.lastError ?: (if (isArabic) "تعذر التنظيف" else "Cleanup failed")
-                            }
-                            loadRooms()
-                        }
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFDC2626)),
-                    modifier = Modifier.fillMaxWidth()
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Icon(Icons.Rounded.DeleteSweep, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text(if (isArabic) "تنظيف الغرف القديمة" else "Clean Legacy Data", fontSize = 12.sp)
+                    Button(
+                        onClick = { showWipeStep1 = true },
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFDC2626)),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Rounded.DeleteForever, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (isArabic) "المسح الشامل" else "Mass Wipe", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
+                    Button(
+                        onClick = {
+                            scope.launch {
+                                val ok = FirebaseRestClient.cleanupLegacyPublicChat()
+                                statusMsg = if (ok) {
+                                    if (isArabic) "تم تنظيف بيانات public_chat القديمة" else "Legacy public_chat cleaned"
+                                } else {
+                                    FirebaseRestClient.lastError ?: (if (isArabic) "تعذر التنظيف" else "Cleanup failed")
+                                }
+                                loadRooms()
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF334155)),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Rounded.DeleteSweep, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (isArabic) "تنظيف القديم" else "Clean Legacy", fontSize = 12.sp)
+                    }
+                }
+
+                // Rooms / Accounts Tabs
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color(0xFF0F172A))
+                        .padding(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    listOf(
+                        if (isArabic) "الغرف (${rooms.size})" else "Rooms (${rooms.size})",
+                        if (isArabic) "الحسابات (${accounts.size})" else "Accounts (${accounts.size})"
+                    ).forEachIndexed { idx, label ->
+                        val active = adminTab == idx
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(if (active) Color(0xFF38BDF8).copy(alpha = 0.2f) else Color.Transparent)
+                                .clickable { adminTab = idx }
+                                .padding(vertical = 8.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = label,
+                                color = if (active) Color(0xFF38BDF8) else Color(0xFF94A3B8),
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 12.sp
+                            )
+                        }
+                    }
                 }
             }
 
@@ -272,69 +337,131 @@ fun StealthAdminScreen(
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator(color = Color(0xFF38BDF8))
                 }
-            } else if (filteredRooms.isEmpty()) {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text(
-                        if (isArabic) "لا توجد غرف مطابقة" else "No matching rooms",
-                        color = Color(0xFF94A3B8)
-                    )
+            } else if (adminTab == 0) {
+                if (filteredRooms.isEmpty()) {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Text(
+                            if (isArabic) "لا توجد غرف مطابقة" else "No matching rooms",
+                            color = Color(0xFF94A3B8)
+                        )
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(DesignTokens.SpaceLg),
+                        verticalArrangement = Arrangement.spacedBy(DesignTokens.SpaceMd)
+                    ) {
+                        items(filteredRooms, key = { it.roomId }) { room ->
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(DesignTokens.CardShape)
+                                    .background(Color(0xFF0F172A))
+                                    .border(
+                                        DesignTokens.SubtleBorderWidth,
+                                        if (room.activeNow) Color(0xFF34D399).copy(alpha = 0.4f) else DesignTokens.SubtleBorderColor,
+                                        DesignTokens.CardShape
+                                    )
+                                    .clickable { openRoomStealth(room) }
+                                    .padding(DesignTokens.SpaceLg),
+                                verticalArrangement = Arrangement.spacedBy(DesignTokens.SpaceSm)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(room.roomId, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp, modifier = Modifier.weight(1f))
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Text(
+                                            if (room.activeNow) (if (isArabic) "🟢 نشطة الآن" else "🟢 Active") else (if (room.adminKey != null) "🔑 E2EE" else "⚠️"),
+                                            color = if (room.activeNow) Color(0xFF34D399) else Color(0xFF94A3B8),
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .size(28.dp)
+                                                .clip(CircleShape)
+                                                .background(Color(0xFFF43F5E).copy(alpha = 0.14f))
+                                                .clickable { roomToDelete = room },
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(Icons.Rounded.Delete, contentDescription = null, tint = Color(0xFFF43F5E), modifier = Modifier.size(16.dp))
+                                        }
+                                    }
+                                }
+                                Text(
+                                    "${if (isArabic) "المنشئ" else "Owner"}: ${room.ownerName.ifBlank { "-" }} (${room.ownerId.ifBlank { "-" }})",
+                                    color = Color(0xFFCBD5E1),
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                    Text("💬 ${room.messageCount}", color = Color(0xFF94A3B8), fontSize = 12.sp)
+                                    Text("🖼️ ${room.imageCount}", color = Color(0xFF94A3B8), fontSize = 12.sp)
+                                    Text("🎙️ ${room.audioCount}", color = Color(0xFF94A3B8), fontSize = 12.sp)
+                                    Text("👥 ${room.memberCount}", color = Color(0xFF94A3B8), fontSize = 12.sp)
+                                }
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                    Text(
+                                        "${if (isArabic) "إنشاء" else "Created"}: ${if (room.createdAt > 0L) fmt.format(Date(room.createdAt)) else "-"}",
+                                        color = Color(0xFF64748B), fontSize = 10.sp
+                                    )
+                                    Text(
+                                        "${if (isArabic) "آخر نشاط" else "Last"}: ${if (room.lastActivity > 0L) fmt.format(Date(room.lastActivity)) else "-"}",
+                                        color = Color(0xFF38BDF8), fontSize = 10.sp
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             } else {
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(DesignTokens.SpaceLg),
-                    verticalArrangement = Arrangement.spacedBy(DesignTokens.SpaceMd)
-                ) {
-                    items(filteredRooms, key = { it.roomId }) { room ->
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(DesignTokens.CardShape)
-                                .background(Color(0xFF0F172A))
-                                .border(
-                                    DesignTokens.SubtleBorderWidth,
-                                    if (room.activeNow) Color(0xFF34D399).copy(alpha = 0.4f) else DesignTokens.SubtleBorderColor,
-                                    DesignTokens.CardShape
-                                )
-                                .clickable { openRoomStealth(room) }
-                                .padding(DesignTokens.SpaceLg),
-                            verticalArrangement = Arrangement.spacedBy(DesignTokens.SpaceSm)
-                        ) {
+                if (filteredAccounts.isEmpty()) {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Text(
+                            if (isArabic) "لا توجد حسابات مسجلة" else "No registered accounts",
+                            color = Color(0xFF94A3B8)
+                        )
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(DesignTokens.SpaceLg),
+                        verticalArrangement = Arrangement.spacedBy(DesignTokens.SpaceMd)
+                    ) {
+                        items(filteredAccounts, key = { it.username }) { acc ->
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(DesignTokens.CardShape)
+                                    .background(Color(0xFF0F172A))
+                                    .border(DesignTokens.SubtleBorderWidth, DesignTokens.SubtleBorderColor, DesignTokens.CardShape)
+                                    .padding(DesignTokens.SpaceLg),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Text(room.roomId, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                                Text(
-                                    if (room.activeNow) (if (isArabic) "🟢 نشطة الآن" else "🟢 Active") else (if (room.adminKey != null) "🔑 E2EE" else "⚠️"),
-                                    color = if (room.activeNow) Color(0xFF34D399) else Color(0xFF94A3B8),
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                            }
-                            Text(
-                                "${if (isArabic) "المنشئ" else "Owner"}: ${room.ownerName.ifBlank { "-" }} (${room.ownerId.ifBlank { "-" }})",
-                                color = Color(0xFFCBD5E1),
-                                fontSize = 11.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text("💬 ${room.messageCount}", color = Color(0xFF94A3B8), fontSize = 12.sp)
-                                Text("🖼️ ${room.imageCount}", color = Color(0xFF94A3B8), fontSize = 12.sp)
-                                Text("🎙️ ${room.audioCount}", color = Color(0xFF94A3B8), fontSize = 12.sp)
-                                Text("👥 ${room.memberCount}", color = Color(0xFF94A3B8), fontSize = 12.sp)
-                            }
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text(
-                                    "${if (isArabic) "إنشاء" else "Created"}: ${if (room.createdAt > 0L) fmt.format(Date(room.createdAt)) else "-"}",
-                                    color = Color(0xFF64748B), fontSize = 10.sp
-                                )
-                                Text(
-                                    "${if (isArabic) "آخر نشاط" else "Last"}: ${if (room.lastActivity > 0L) fmt.format(Date(room.lastActivity)) else "-"}",
-                                    color = Color(0xFF38BDF8), fontSize = 10.sp
-                                )
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text("@${acc.username}", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                                    Text("UID: ${acc.uid}", color = Color(0xFF94A3B8), fontSize = 11.sp)
+                                    Text(
+                                        "${if (isArabic) "آخر دخول" else "Last login"}: ${if (acc.lastLoginAt > 0L) fmt.format(Date(acc.lastLoginAt)) else "-"}",
+                                        color = Color(0xFF38BDF8),
+                                        fontSize = 10.sp
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(0xFFF43F5E).copy(alpha = 0.14f))
+                                        .clickable { accountToDelete = acc },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(Icons.Rounded.DeleteForever, contentDescription = null, tint = Color(0xFFF43F5E), modifier = Modifier.size(18.dp))
+                                }
                             }
                         }
                     }
@@ -519,6 +646,190 @@ fun StealthAdminScreen(
             dismissButton = {
                 TextButton(onClick = { showDeleteRoomConfirm = false }) {
                     Text(if (isArabic) "إلغاء" else "Cancel", color = Color(0xFF94A3B8))
+                }
+            }
+        )
+    }
+
+    roomToDelete?.let { target ->
+        AlertDialog(
+            onDismissRequest = { roomToDelete = null },
+            containerColor = Color(0xFF0F172A),
+            title = { Text(if (isArabic) "حذف الغرفة" else "Delete Room", color = Color.White, fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    if (isArabic) "هل تريد حذف الغرفة ${target.roomId} نهائياً؟" else "Permanently delete room ${target.roomId}?",
+                    color = Color(0xFFCBD5E1)
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val rid = target.roomId
+                    roomToDelete = null
+                    scope.launch {
+                        if (FirebaseRestClient.deleteRoom(rid)) {
+                            statusMsg = if (isArabic) "تم حذف الغرفة $rid" else "Deleted room $rid"
+                            loadRooms()
+                        }
+                    }
+                }) { Text(if (isArabic) "حذف" else "Delete", color = Color(0xFFF43F5E), fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { roomToDelete = null }) {
+                    Text(if (isArabic) "إلغاء" else "Cancel", color = Color(0xFF94A3B8))
+                }
+            }
+        )
+    }
+
+    accountToDelete?.let { target ->
+        AlertDialog(
+            onDismissRequest = { accountToDelete = null },
+            containerColor = Color(0xFF0F172A),
+            title = { Text(if (isArabic) "حذف الحساب" else "Delete Account", color = Color.White, fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    if (isArabic) "هل تريد حذف حساب @${target.username} نهائياً؟" else "Permanently delete account @${target.username}?",
+                    color = Color(0xFFCBD5E1)
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val uname = target.username
+                    accountToDelete = null
+                    scope.launch {
+                        if (FirebaseRestClient.deleteAccount(uname)) {
+                            statusMsg = if (isArabic) "تم حذف الحساب @$uname" else "Deleted @$uname"
+                            loadRooms()
+                        }
+                    }
+                }) { Text(if (isArabic) "حذف" else "Delete", color = Color(0xFFF43F5E), fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { accountToDelete = null }) {
+                    Text(if (isArabic) "إلغاء" else "Cancel", color = Color(0xFF94A3B8))
+                }
+            }
+        )
+    }
+
+    if (showWipeStep1) {
+        AlertDialog(
+            onDismissRequest = { showWipeStep1 = false },
+            containerColor = Color(0xFF0F172A),
+            title = { Text(if (isArabic) "اختر نوع المسح الشامل" else "Choose Mass Wipe Mode", color = Color.White, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color(0xFFF59E0B).copy(alpha = 0.14f))
+                            .border(1.dp, Color(0xFFF59E0B).copy(alpha = 0.4f), RoundedCornerShape(12.dp))
+                            .clickable {
+                                showWipeStep1 = false
+                                pendingWipeMode = 1
+                            }
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            if (isArabic) "1. حذف الحسابات والبيانات فقط (مع الإبقاء على الغرف)"
+                            else "1. Delete accounts & data only (keep rooms)",
+                            color = Color(0xFFFBBF24),
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp
+                        )
+                        Text(
+                            if (isArabic) "يحذف الحسابات العادية من accounts/ فقط مع الإبقاء على حجز اليوزر 1 والغرف."
+                            else "Deletes normal accounts from accounts/ only; keeps rooms & user 1.",
+                            color = Color(0xFFCBD5E1),
+                            fontSize = 11.sp
+                        )
+                    }
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color(0xFFEF4444).copy(alpha = 0.14f))
+                            .border(1.dp, Color(0xFFEF4444).copy(alpha = 0.4f), RoundedCornerShape(12.dp))
+                            .clickable {
+                                showWipeStep1 = false
+                                pendingWipeMode = 2
+                            }
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            if (isArabic) "2. حذف كل شيء (الحسابات + جميع الغرف نهائياً)"
+                            else "2. Delete everything (accounts + all rooms permanently)",
+                            color = Color(0xFFF87171),
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp
+                        )
+                        Text(
+                            if (isArabic) "يمسح rooms/ و accounts/ العادية بالكامل مع الإبقاء على حجز اليوزر 1."
+                            else "Wipes rooms/ and normal accounts/ completely; keeps user 1 reserved.",
+                            color = Color(0xFFCBD5E1),
+                            fontSize = 11.sp
+                        )
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { showWipeStep1 = false }) {
+                    Text(if (isArabic) "إلغاء" else "Cancel", color = Color(0xFF94A3B8))
+                }
+            }
+        )
+    }
+
+    if (pendingWipeMode != 0) {
+        val wipeAll = pendingWipeMode == 2
+        AlertDialog(
+            onDismissRequest = { pendingWipeMode = 0 },
+            containerColor = Color(0xFF0F172A),
+            title = { Text(if (isArabic) "⚠️ تأكيد نهائي مزدوج" else "⚠️ Final Confirmation", color = Color(0xFFF43F5E), fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    if (wipeAll) {
+                        if (isArabic) "تحذير: سيتم حذف جميع الحسابات العادية وجميع الغرف والرسائل نهائياً دون إمكانية التراجع!"
+                        else "Warning: All normal accounts, rooms, and messages will be permanently deleted!"
+                    } else {
+                        if (isArabic) "تحذير: سيتم حذف جميع الحسابات العادية نهائياً مع الإبقاء على الغرف وحجز اليوزر 1."
+                        else "Warning: All normal accounts will be permanently deleted while keeping rooms and user 1."
+                    },
+                    color = Color(0xFFCBD5E1)
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val mode = pendingWipeMode
+                    pendingWipeMode = 0
+                    scope.launch {
+                        loading = true
+                        val accOk = FirebaseRestClient.deleteAllNormalAccounts()
+                        val roomsOk = if (mode == 2) FirebaseRestClient.deleteAllRooms() else true
+                        statusMsg = if (accOk && roomsOk) {
+                            if (mode == 2) {
+                                if (isArabic) "تم مسح جميع الحسابات والغرف بنجاح" else "All accounts and rooms wiped"
+                            } else {
+                                if (isArabic) "تم مسح جميع الحسابات العادية مع الإبقاء على الغرف" else "All normal accounts wiped; rooms kept"
+                            }
+                        } else {
+                            FirebaseRestClient.lastError ?: (if (isArabic) "حدث خطأ أثناء المسح" else "Wipe error")
+                        }
+                        loadRooms()
+                    }
+                }) {
+                    Text(if (isArabic) "تنفيذ المسح" else "Execute Wipe", color = Color(0xFFF43F5E), fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingWipeMode = 0 }) {
+                    Text(if (isArabic) "تراجع" else "Cancel", color = Color(0xFF94A3B8))
                 }
             }
         )

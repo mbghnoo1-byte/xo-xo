@@ -7,7 +7,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
+import androidx.compose.material.ripple.rememberRipple
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -19,6 +21,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Logout
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -41,6 +44,7 @@ import com.xo.app.data.FirebaseRestClient
 import com.xo.app.data.PreferencesStore
 import com.xo.app.data.SavedRoom
 import com.xo.app.data.SavedRoomsStore
+import com.xo.app.data.clearAllRoomLocalCaches
 import com.xo.app.data.deleteRoomLocalCache
 import com.xo.app.ui.theme.DesignTokens
 import kotlinx.coroutines.Dispatchers
@@ -57,7 +61,8 @@ fun RoomsListScreen(
     isArabic: Boolean,
     onOpenRoom: (SavedRoom) -> Unit,
     onOpenStealthAdmin: () -> Unit,
-    onPanicExit: () -> Unit
+    onPanicExit: () -> Unit,
+    onLogout: () -> Unit = {}
 ) {
     BackHandler {
         BondCrypto.clearMemoryCaches()
@@ -73,6 +78,7 @@ fun RoomsListScreen(
     var showAddSheet by remember { mutableStateOf(false) }
     var actionRoom by remember { mutableStateOf<SavedRoom?>(null) }
     var showDeleteConfirm by remember { mutableStateOf<SavedRoom?>(null) }
+    var showLogoutConfirm by remember { mutableStateOf(false) }
 
     val bg = DesignTokens.ChatBg
     val surface = DesignTokens.ChatSurface
@@ -80,6 +86,17 @@ fun RoomsListScreen(
 
     fun reloadRooms() {
         rooms = SavedRoomsStore.loadRooms(context)
+    }
+
+    fun syncRoomsToAccount() {
+        val uname = prefs.loggedInUsername
+        val pKey = BondCrypto.getActiveProfileKey()
+        if (uname.isNotBlank() && pKey != null) {
+            val currentRooms = SavedRoomsStore.loadRooms(context)
+            scope.launch(Dispatchers.IO) {
+                FirebaseRestClient.patchAccountSavedRooms(uname, pKey, currentRooms)
+            }
+        }
     }
 
     LaunchedEffect(Unit) {
@@ -116,7 +133,8 @@ fun RoomsListScreen(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.weight(1f)
                 ) {
                     Box(
                         modifier = Modifier
@@ -131,37 +149,66 @@ fun RoomsListScreen(
                         text = if (isArabic) "الغرف المشفرة" else "Encrypted Rooms",
                         color = Color.White,
                         fontSize = 19.sp,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
-                Surface(
-                    shape = CircleShape,
-                    color = Color(0xFFEF4444).copy(alpha = 0.16f),
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .clickable {
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            BondCrypto.clearMemoryCaches()
-                            onPanicExit()
-                        }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    if (prefs.loggedInUsername.isNotBlank()) {
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .background(Color.White.copy(alpha = 0.08f))
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = rememberRipple(bounded = true)
+                                ) { showLogoutConfirm = true },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                Icons.Rounded.Logout,
+                                contentDescription = if (isArabic) "تسجيل خروج" else "Logout",
+                                tint = Color(0xFF94A3B8),
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(Color(0xFFEF4444).copy(alpha = 0.16f))
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = rememberRipple(bounded = true)
+                            ) {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                BondCrypto.clearMemoryCaches()
+                                onPanicExit()
+                            }
                     ) {
-                        Icon(
-                            Icons.AutoMirrored.Rounded.ExitToApp,
-                            contentDescription = null,
-                            tint = Color(0xFFF87171),
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Text(
-                            text = if (isArabic) "خروج طارئ" else "Panic Exit",
-                            color = Color(0xFFF87171),
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold
-                        )
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                Icons.AutoMirrored.Rounded.ExitToApp,
+                                contentDescription = null,
+                                tint = Color(0xFFF87171),
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = if (isArabic) "خروج طارئ" else "Panic Exit",
+                                color = Color(0xFFF87171),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
                     }
                 }
             }
@@ -414,6 +461,7 @@ fun RoomsListScreen(
                                             secretPinOrKey = cleanPin
                                         )
                                         SavedRoomsStore.upsertRoom(context, saved)
+                                        syncRoomsToAccount()
                                         prefs.currentRoomPin = cleanPin
                                         registerFcmForRoom(roomId)
                                         reloadRooms()
@@ -464,6 +512,7 @@ fun RoomsListScreen(
                                             avatar = fetchedAvatar
                                         )
                                         SavedRoomsStore.upsertRoom(context, saved)
+                                        syncRoomsToAccount()
                                         prefs.currentRoomPin = cleanPin
                                         registerFcmForRoom(roomId)
                                         reloadRooms()
@@ -521,6 +570,7 @@ fun RoomsListScreen(
                                         deleteRoomLocalCache(context, target.roomId)
                                         SavedRoomsStore.removeRoom(context, target.roomId)
                                     }
+                                    syncRoomsToAccount()
                                     reloadRooms()
                                     Toast.makeText(
                                         context,
@@ -584,6 +634,7 @@ fun RoomsListScreen(
                             deleteRoomLocalCache(context, target.roomId)
                             SavedRoomsStore.removeRoom(context, target.roomId)
                         }
+                        syncRoomsToAccount()
                         reloadRooms()
                         Toast.makeText(
                             context,
@@ -597,6 +648,46 @@ fun RoomsListScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showDeleteConfirm = null }) {
+                    Text(if (isArabic) "إلغاء" else "Cancel", color = Color.Gray)
+                }
+            }
+        )
+    }
+
+    if (showLogoutConfirm) {
+        AlertDialog(
+            onDismissRequest = { showLogoutConfirm = false },
+            containerColor = surface,
+            title = { Text(if (isArabic) "تسجيل الخروج الآمن" else "Secure Logout", color = Color.White, fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    if (isArabic) "سيتم مسح البيانات المحلية، الكاش، ومفاتيح التشفير من الذاكرة، وإزالة رمز الإشعارات من غرفك."
+                    else "Local rooms, caches, and in-memory keys will be wiped, and FCM tokens removed from your rooms.",
+                    color = Color(0xFF94A3B8)
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showLogoutConfirm = false
+                    scope.launch {
+                        withContext(Dispatchers.IO) {
+                            val currentRooms = SavedRoomsStore.loadRooms(context)
+                            for (r in currentRooms) {
+                                FirebaseRestClient.removeFcmToken(myUid, r.roomId)
+                            }
+                            SavedRoomsStore.clearAll(context)
+                            clearAllRoomLocalCaches(context)
+                            prefs.clearAccountSession()
+                            BondCrypto.clearMemoryCaches()
+                        }
+                        onLogout()
+                    }
+                }) {
+                    Text(if (isArabic) "خروج" else "Logout", color = Color(0xFFEF4444), fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showLogoutConfirm = false }) {
                     Text(if (isArabic) "إلغاء" else "Cancel", color = Color.Gray)
                 }
             }

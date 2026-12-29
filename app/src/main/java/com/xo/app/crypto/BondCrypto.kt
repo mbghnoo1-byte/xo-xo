@@ -25,9 +25,19 @@ object BondCrypto {
     private val keyCache = ConcurrentHashMap<String, SecretKeySpec>()
     private val adminDerivedKeyCache = ConcurrentHashMap<String, SecretKeySpec>()
 
+    @Volatile
+    private var activeProfileKey: SecretKeySpec? = null
+
+    fun setActiveProfileKey(key: SecretKeySpec?) {
+        activeProfileKey = key
+    }
+
+    fun getActiveProfileKey(): SecretKeySpec? = activeProfileKey
+
     fun clearMemoryCaches() {
         keyCache.clear()
         adminDerivedKeyCache.clear()
+        activeProfileKey = null
     }
 
     fun sha256Hex(input: String): String {
@@ -171,4 +181,44 @@ object BondCrypto {
 
     fun decryptJson(encrypted: JSONObject?, pin: String): JSONObject? =
         decryptJsonWithKey(encrypted, getKeyForPin(pin))
+
+    data class AccountKeyPair(
+        val passwordHash: String,
+        val profileKey: SecretKeySpec
+    )
+
+    fun deriveAccountKeys(password: String, saltB64: String): AccountKeyPair {
+        val saltBytes = try {
+            Base64.decode(saltB64, Base64.DEFAULT)
+        } catch (_: Exception) {
+            saltB64.toByteArray(Charsets.UTF_8)
+        }
+        val factory = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+        val passChars = password.toCharArray()
+
+        val authSalt = saltBytes + ":auth".toByteArray(Charsets.UTF_8)
+        val authSpec = PBEKeySpec(passChars, authSalt, ITERATIONS, KEY_LENGTH_BITS)
+        val authRaw = factory.generateSecret(authSpec).encoded
+        val passwordHash = authRaw.joinToString("") { "%02x".format(it) }
+
+        val profileSalt = saltBytes + ":profile".toByteArray(Charsets.UTF_8)
+        val profileSpec = PBEKeySpec(passChars, profileSalt, ITERATIONS, KEY_LENGTH_BITS)
+        val profileRaw = factory.generateSecret(profileSpec).encoded
+        val profileKey = SecretKeySpec(profileRaw, "AES")
+
+        return AccountKeyPair(passwordHash = passwordHash, profileKey = profileKey)
+    }
+
+    fun verifyPasswordHash(password: String, saltB64: String, expectedHashHex: String): Boolean {
+        if (saltB64.isBlank() || expectedHashHex.isBlank()) return false
+        return try {
+            val derived = deriveAccountKeys(password, saltB64).passwordHash
+            MessageDigest.isEqual(
+                derived.toByteArray(Charsets.UTF_8),
+                expectedHashHex.toByteArray(Charsets.UTF_8)
+            )
+        } catch (_: Exception) {
+            false
+        }
+    }
 }

@@ -37,7 +37,9 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
+import androidx.compose.material.ripple.rememberRipple
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -56,6 +58,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -116,6 +119,7 @@ fun HiddenChatScreen(
     roomName: String = "",
     isStealthAdmin: Boolean = false,
     onProtectedViewerChanged: (Boolean) -> Unit = {},
+    onCallActiveChanged: (Boolean) -> Unit = {},
     onQuickHide: () -> Unit
 ) {
     BackHandler { onQuickHide() }
@@ -155,6 +159,12 @@ fun HiddenChatScreen(
     val dismissedCallIds = remember { mutableSetOf<String>() }
     val callActive = callState != CallState.IDLE
     val callConnected = callState == CallState.CONNECTED
+    LaunchedEffect(callActive) {
+        onCallActiveChanged(callActive)
+    }
+    DisposableEffect(Unit) {
+        onDispose { onCallActiveChanged(false) }
+    }
     var viewingProfile by remember { mutableStateOf<ChatUser?>(null) }
 
     var currentRoomName by remember(roomId) { mutableStateOf(roomName) }
@@ -312,7 +322,7 @@ fun HiddenChatScreen(
         presence = FirebaseRestClient.fetchPresence(roomId)
         typingUids = FirebaseRestClient.fetchTyping(myUid, roomId)
         reads = FirebaseRestClient.fetchReads(roomId)
-        pinned = FirebaseRestClient.fetchPinned(roomId)
+        pinned = FirebaseRestClient.fetchPinnedWithKey(roomId, key)
 
         if (isStealthAdmin) {
             incomingCall = null
@@ -1041,7 +1051,10 @@ fun HiddenChatScreen(
                         .clip(CircleShape)
                         .hazeChild(state = hazeState, style = headerHazeStyle)
                         .border(1.dp, headerBorderColor, CircleShape)
-                        .clickable {
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = rememberRipple(bounded = true)
+                        ) {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             onQuickHide()
                         },
@@ -1115,7 +1128,10 @@ fun HiddenChatScreen(
                                 modifier = Modifier
                                     .size(36.dp)
                                     .clip(CircleShape)
-                                    .clickable {
+                                    .clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = rememberRipple(bounded = true)
+                                    ) {
                                         if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO)
                                             != PackageManager.PERMISSION_GRANTED
                                         ) {
@@ -1144,7 +1160,10 @@ fun HiddenChatScreen(
                             modifier = Modifier
                                 .size(36.dp)
                                 .clip(CircleShape)
-                                .clickable {
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = rememberRipple(bounded = true)
+                                ) {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     showMenu = true
                                 },
@@ -1238,7 +1257,16 @@ fun HiddenChatScreen(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
                     )
-                    IconButton(onClick = { scope.launch { syncNow() } }, modifier = Modifier.size(26.dp)) {
+                    Box(
+                        modifier = Modifier
+                            .size(26.dp)
+                            .clip(CircleShape)
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = rememberRipple(bounded = true)
+                            ) { scope.launch { syncNow() } },
+                        contentAlignment = Alignment.Center
+                    ) {
                         Icon(Icons.Rounded.Refresh, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
                     }
                 }
@@ -1546,8 +1574,19 @@ fun HiddenChatScreen(
                             Spacer(Modifier.width(6.dp))
                             AppleEmojiText(pin.text, color = Color.White, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
-                        IconButton(onClick = { scope.launch { FirebaseRestClient.setPinned(null, roomId); syncNow() } }, modifier = Modifier.size(22.dp)) {
-                            Icon(Icons.Rounded.Close, null, tint = Color.Gray, modifier = Modifier.size(15.dp))
+                        if (roomOwnerId.isNotBlank() && myUid == roomOwnerId && !isStealthAdmin) {
+                            Box(
+                                modifier = Modifier
+                                    .size(22.dp)
+                                    .clip(CircleShape)
+                                    .clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = rememberRipple(bounded = true)
+                                    ) { scope.launch { FirebaseRestClient.setPinnedWithKey(null, roomId, roomKey); syncNow() } },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(Icons.Rounded.Close, null, tint = Color.Gray, modifier = Modifier.size(15.dp))
+                            }
                         }
                     }
                 }
@@ -1614,7 +1653,16 @@ fun HiddenChatScreen(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
                     )
-                    IconButton(onClick = { replyTo = null; editingMsg = null }, modifier = Modifier.size(22.dp)) {
+                    Box(
+                        modifier = Modifier
+                            .size(22.dp)
+                            .clip(CircleShape)
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = rememberRipple(bounded = true)
+                            ) { replyTo = null; editingMsg = null },
+                        contentAlignment = Alignment.Center
+                    ) {
                         Icon(Icons.Rounded.Close, null, tint = Color.Gray, modifier = Modifier.size(15.dp))
                     }
                 }
@@ -1679,7 +1727,10 @@ fun HiddenChatScreen(
                         modifier = Modifier
                             .size(38.dp)
                             .clip(CircleShape)
-                            .clickable { showEmojiDrawer = !showEmojiDrawer },
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = rememberRipple(bounded = true)
+                            ) { showEmojiDrawer = !showEmojiDrawer },
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
@@ -1710,7 +1761,10 @@ fun HiddenChatScreen(
                         modifier = Modifier
                             .size(38.dp)
                             .clip(CircleShape)
-                            .clickable { showGallerySheet = true },
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = rememberRipple(bounded = true)
+                            ) { showGallerySheet = true },
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(Icons.Rounded.AttachFile, contentDescription = null, tint = Color(0xFF94A3B8))
@@ -1722,9 +1776,13 @@ fun HiddenChatScreen(
                     modifier = Modifier
                         .size(48.dp)
                         .clip(CircleShape)
+                        .shadow(elevation = 4.dp, shape = CircleShape, clip = true)
                         .background(if (isRecording) Color(0xFFF43F5E) else palette.accent)
                         .border(1.dp, Color.White.copy(alpha = 0.14f), CircleShape)
-                        .clickable {
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = rememberRipple(bounded = true)
+                        ) {
                             if (input.isBlank()) toggleRecording() else sendText()
                         },
                     contentAlignment = Alignment.Center
@@ -1803,11 +1861,16 @@ fun HiddenChatScreen(
                             Text(if (isArabic) "تعديل" else "Edit", color = Color.White)
                         }
                     }
-                    TextButton(onClick = {
-                        scope.launch { FirebaseRestClient.setPinned(PinnedMessage(msg.fbKey, msg.text, msg.from), roomId); syncNow() }
-                        selectedMsg = null
-                    }) {
-                        Text(if (isArabic) "تثبيت الرسالة" else "Pin Message", color = palette.accent)
+                    if (roomOwnerId.isNotBlank() && myUid == roomOwnerId && !isStealthAdmin) {
+                        TextButton(onClick = {
+                            scope.launch {
+                                FirebaseRestClient.setPinnedWithKey(PinnedMessage(msg.fbKey, msg.text, msg.from), roomId, roomKey)
+                                syncNow()
+                            }
+                            selectedMsg = null
+                        }) {
+                            Text(if (isArabic) "تثبيت الرسالة" else "Pin Message", color = palette.accent)
+                        }
                     }
                     if (msg.from == myUid) {
                         TextButton(onClick = {
@@ -1836,7 +1899,7 @@ fun HiddenChatScreen(
         val avatarPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
             if (uri != null) {
                 scope.launch {
-                    val b64 = compressUriToBase64(context, uri, 320, 72)
+                    val b64 = compressUriToBase64(context, uri, 160, 65)
                     if (b64 != null) avatarData = b64
                 }
             }
@@ -1879,6 +1942,11 @@ fun HiddenChatScreen(
                     prefs.avatar = avatarData
                     scope.launch {
                         FirebaseRestClient.upsertUserWithKey(myUid, prefs.username, prefs.bio, prefs.avatar, roomId, roomKey)
+                        val uname = prefs.loggedInUsername
+                        val pKey = BondCrypto.getActiveProfileKey()
+                        if (uname.isNotBlank() && pKey != null) {
+                            FirebaseRestClient.patchAccountProfile(uname, pKey, prefs.username, prefs.avatar)
+                        }
                         syncNow()
                     }
                     showMyProfileDialog = false
@@ -2752,11 +2820,22 @@ private fun MessageBubble(
                         }
                         "audio" -> {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                IconButton(onClick = onPlayAudio, modifier = Modifier.size(34.dp)) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .clip(CircleShape)
+                                        .background(Color.White.copy(alpha = 0.12f))
+                                        .clickable(
+                                            interactionSource = remember { MutableInteractionSource() },
+                                            indication = rememberRipple(bounded = true)
+                                        ) { onPlayAudio() },
+                                    contentAlignment = Alignment.Center
+                                ) {
                                     Icon(
                                         if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                                         contentDescription = null,
-                                        tint = Color.White
+                                        tint = Color.White,
+                                        modifier = Modifier.size(20.dp)
                                     )
                                 }
                                 Text("${(msg.audioDurationMs / 1000).coerceAtLeast(1)}s", color = Color.White, fontSize = 13.sp)
