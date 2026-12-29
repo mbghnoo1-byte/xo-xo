@@ -21,6 +21,7 @@ import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
@@ -31,6 +32,7 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -41,6 +43,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -85,6 +88,7 @@ import com.xo.app.data.*
 import com.xo.app.ui.components.AppleEmoji
 import com.xo.app.ui.components.AppleEmojiMap
 import com.xo.app.ui.components.AppleEmojiText
+import com.xo.app.ui.theme.DesignTokens
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.HazeStyle
 import dev.chrisbanes.haze.haze
@@ -104,7 +108,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun HiddenChatScreen(
     prefs: PreferencesStore,
@@ -953,26 +957,32 @@ fun HiddenChatScreen(
                         state = listState,
                         modifier = Modifier
                             .fillMaxSize()
-                            .padding(horizontal = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                            .padding(horizontal = DesignTokens.SpaceMd),
+                        verticalArrangement = Arrangement.spacedBy(DesignTokens.SpaceSm),
                         contentPadding = PaddingValues(
                             top = if (showSearch || incomingCall != null || (pinned?.text?.isNotEmpty() == true)) 124.dp else 70.dp,
                             bottom = if (showEmojiDrawer) 260.dp else 88.dp
                         )
                     ) {
-                        items(
+                        itemsIndexed(
                             items = displayedMessages,
-                            key = { it.fbKey.ifBlank { it.localId } },
-                            contentType = { it.type }
-                        ) { msg ->
+                            key = { _, it -> it.fbKey.ifBlank { it.localId } },
+                            contentType = { _, it -> it.type }
+                        ) { index, msg ->
                             val isMine = msg.from == myUid
                             val isRead = isMine && otherReadTs >= msg.time
                             val peer = users[msg.from]
+                            val prevMsg = displayedMessages.getOrNull(index - 1)
+                            val nextMsg = displayedMessages.getOrNull(index + 1)
+                            val isFirstInGroup = prevMsg == null || prevMsg.from != msg.from
+                            val isLastInGroup = nextMsg == null || nextMsg.from != msg.from
                             MessageBubble(
                                 msg = msg,
                                 isMine = isMine,
                                 isRead = isRead,
-                                senderLabel = if (isMine) "" else (peer?.name ?: msg.senderName),
+                                isFirstInGroup = isFirstInGroup,
+                                isLastInGroup = isLastInGroup,
+                                senderLabel = if (isMine || !isFirstInGroup) "" else (peer?.name ?: msg.senderName),
                                 senderAvatar = if (isMine) null else peer?.avatar,
                                 palette = palette,
                                 isPlaying = playingKey == msg.fbKey,
@@ -994,7 +1004,8 @@ fun HiddenChatScreen(
                                     }
                                 },
                                 onAvatarClick = { if (peer != null) viewingProfile = peer },
-                                onClick = { selectedMsg = msg }
+                                onClick = { selectedMsg = msg },
+                                modifier = Modifier.animateItemPlacement()
                             )
                         }
                     }
@@ -1133,7 +1144,10 @@ fun HiddenChatScreen(
                             modifier = Modifier
                                 .size(36.dp)
                                 .clip(CircleShape)
-                                .clickable { showMenu = true },
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    showMenu = true
+                                },
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
@@ -2584,6 +2598,8 @@ private fun MessageBubble(
     msg: ChatMessage,
     isMine: Boolean,
     isRead: Boolean,
+    isFirstInGroup: Boolean = true,
+    isLastInGroup: Boolean = true,
     senderLabel: String,
     senderAvatar: String?,
     palette: ChatThemePalette,
@@ -2595,36 +2611,51 @@ private fun MessageBubble(
     onRetry: () -> Unit = {},
     onOpenImage: () -> Unit,
     onAvatarClick: () -> Unit,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val timeStr = remember(msg.time) { SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(msg.time)) }
     val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
-    val bubbleShape = remember(isMine, isRtl) {
-        if (isMine) {
+    val bubbleShape = remember(isMine, isRtl, isFirstInGroup, isLastInGroup) {
+        val outer = DesignTokens.RadiusBubble
+        val tight = DesignTokens.RadiusBubbleTight
+        val senderTop = if (isFirstInGroup) outer else tight
+        val senderBottom = tight
+        val isRightSide = if (isRtl) !isMine else isMine
+        if (isRightSide) {
             RoundedCornerShape(
-                topStart = 18.dp,
-                topEnd = 18.dp,
-                bottomStart = if (isRtl) 6.dp else 18.dp,
-                bottomEnd = if (isRtl) 18.dp else 6.dp
+                topStart = outer,
+                topEnd = senderTop,
+                bottomStart = outer,
+                bottomEnd = senderBottom
             )
         } else {
             RoundedCornerShape(
-                topStart = 18.dp,
-                topEnd = 18.dp,
-                bottomStart = if (isRtl) 18.dp else 6.dp,
-                bottomEnd = if (isRtl) 6.dp else 18.dp
+                topStart = senderTop,
+                topEnd = outer,
+                bottomStart = senderBottom,
+                bottomEnd = outer
             )
         }
     }
 
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth(),
         horizontalArrangement = if (isMine) Arrangement.End else Arrangement.Start,
         verticalAlignment = Alignment.Bottom
     ) {
         if (!isMine) {
-            Box(modifier = Modifier.padding(end = 6.dp).clip(CircleShape).clickable(onClick = onAvatarClick)) {
-                AvatarCircle(senderAvatar, senderLabel, 28.dp, palette.accent)
+            if (isLastInGroup) {
+                Box(
+                    modifier = Modifier
+                        .padding(end = 6.dp)
+                        .clip(CircleShape)
+                        .clickable(onClick = onAvatarClick)
+                ) {
+                    AvatarCircle(senderAvatar, senderLabel, 28.dp, palette.accent)
+                }
+            } else {
+                Spacer(modifier = Modifier.width(34.dp))
             }
         }
         Column(horizontalAlignment = if (isMine) Alignment.End else Alignment.Start) {
@@ -2638,11 +2669,11 @@ private fun MessageBubble(
                     .widthIn(max = 280.dp)
                     .clip(bubbleShape)
                     .background(bubbleBg)
-                    .border(0.7.dp, Color.White.copy(alpha = 0.08f), bubbleShape)
+                    .border(DesignTokens.SubtleBorderWidth, DesignTokens.SubtleBorderColor, bubbleShape)
                     .clickable(onClick = onClick)
-                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                    .padding(horizontal = DesignTokens.SpaceMd, vertical = DesignTokens.SpaceSm)
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(DesignTokens.SpaceXs)) {
                     if (senderLabel.isNotEmpty()) {
                         Text(senderLabel, color = palette.accent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                     }
@@ -2650,9 +2681,9 @@ private fun MessageBubble(
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(8.dp))
+                                .clip(RoundedCornerShape(DesignTokens.RadiusSm))
                                 .background(Color.Black.copy(alpha = 0.25f))
-                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                                .padding(horizontal = DesignTokens.SpaceSm, vertical = DesignTokens.SpaceXs)
                         ) {
                             AppleEmojiText(
                                 text = msg.replyToText,
@@ -2668,12 +2699,12 @@ private fun MessageBubble(
                             if (msg.viewOnce) {
                                 Row(
                                     modifier = Modifier
-                                        .clip(RoundedCornerShape(12.dp))
+                                        .clip(RoundedCornerShape(DesignTokens.RadiusMd))
                                         .background(Color.Black.copy(alpha = 0.25f))
                                         .clickable(enabled = !msg.viewOnceOpened, onClick = onOpenImage)
-                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                        .padding(horizontal = DesignTokens.SpaceMd, vertical = 10.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(DesignTokens.SpaceSm)
                                 ) {
                                     Icon(
                                         if (msg.viewOnceOpened) Icons.Rounded.Lock else Icons.Rounded.VisibilityOff,
@@ -2696,6 +2727,13 @@ private fun MessageBubble(
                             } else {
                                 val bmp = remember(msg.mediaData) { decodeBase64Bitmap(msg.mediaData) }
                                 if (bmp != null) {
+                                    var imageVisible by remember(msg.fbKey, msg.localId) { mutableStateOf(false) }
+                                    LaunchedEffect(bmp) { imageVisible = true }
+                                    val imageAlpha by animateFloatAsState(
+                                        targetValue = if (imageVisible) 1f else 0f,
+                                        animationSpec = tween(240),
+                                        label = "chatImageFade"
+                                    )
                                     Image(
                                         bitmap = bmp.asImageBitmap(),
                                         contentDescription = null,
@@ -2703,7 +2741,8 @@ private fun MessageBubble(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .height(175.dp)
-                                            .clip(RoundedCornerShape(12.dp))
+                                            .clip(RoundedCornerShape(DesignTokens.RadiusMd))
+                                            .graphicsLayer { alpha = imageAlpha }
                                             .clickable(onClick = onOpenImage)
                                     )
                                 } else {

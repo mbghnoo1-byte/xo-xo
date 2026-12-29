@@ -12,9 +12,24 @@
 -keep class com.google.android.gms.** { *; }
 -dontwarn com.google.firebase.**
 
-# Keep WebRTC classes if present
+# Keep WebRTC & Stream WebRTC classes
+-keep class io.getstream.** { *; }
 -keep class org.webrtc.** { *; }
+-dontwarn io.getstream.**
 -dontwarn org.webrtc.**
+
+# Keep XO data, crypto, and notifications packages
+-keep class com.xo.app.data.** { *; }
+-keep class com.xo.app.crypto.** { *; }
+-keep class com.xo.app.notifications.** { *; }
+
+# Keep @Keep annotated symbols
+-keep class androidx.annotation.Keep
+-keep @androidx.annotation.Keep class * { *; }
+-keepclasseswithmembers class * {
+    @androidx.annotation.Keep <fields>;
+    @androidx.annotation.Keep <methods>;
+}
 
 # Keep Compose runtime essentials
 -keepclassmembers class * extends androidx.lifecycle.ViewModel {

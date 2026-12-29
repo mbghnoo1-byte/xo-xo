@@ -67,7 +67,7 @@ object SecurityGuard {
         if (hasSuspiciousApps(context)) {
             return CheckResult(true, "interception_app")
         }
-        if (isSignatureTampered(context)) {
+        if (BuildConfig.HAS_RELEASE_KEYSTORE && isSignatureTampered(context)) {
             return CheckResult(true, "signature")
         }
         return CheckResult(false)

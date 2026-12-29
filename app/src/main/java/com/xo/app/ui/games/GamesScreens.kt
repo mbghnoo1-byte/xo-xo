@@ -149,7 +149,7 @@ fun GamesHomeScreen(
                         .fillMaxWidth()
                         .navigationBarsPadding()
                         .imePadding()
-                        .padding(horizontal = 16.dp, vertical = 10.dp)
+                        .padding(horizontal = DesignTokens.SpaceLg, vertical = DesignTokens.SpaceSm)
                 ) {
                     AnimatedNavigationBar(
                         selectedIndex = tab,
@@ -157,7 +157,7 @@ fun GamesHomeScreen(
                             .fillMaxWidth()
                             .height(64.dp)
                             .clip(RoundedCornerShape(26.dp))
-                            .border(1.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(26.dp)),
+                            .border(DesignTokens.SubtleBorderWidth, DesignTokens.SubtleBorderColor, RoundedCornerShape(26.dp)),
                         cornerRadius = ShapeCornerRadius(
                             topLeft = 26f,
                             topRight = 26f,

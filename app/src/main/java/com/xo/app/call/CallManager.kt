@@ -148,7 +148,7 @@ class CallManager(
                 servers.add(
                     PeerConnection.IceServer.builder(turn.urls)
                         .setUsername(turn.username)
-                        .setCredential(turn.credential)
+                        .setPassword(turn.credential)
                         .createIceServer()
                 )
             }

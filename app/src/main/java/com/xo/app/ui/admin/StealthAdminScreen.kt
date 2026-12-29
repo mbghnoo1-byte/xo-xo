@@ -28,6 +28,7 @@ import com.xo.app.data.AdminRoomSummary
 import com.xo.app.data.ChatMessage
 import com.xo.app.data.ChatUser
 import com.xo.app.data.FirebaseRestClient
+import com.xo.app.ui.theme.DesignTokens
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -281,24 +282,23 @@ fun StealthAdminScreen(
             } else {
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                    contentPadding = PaddingValues(DesignTokens.SpaceLg),
+                    verticalArrangement = Arrangement.spacedBy(DesignTokens.SpaceMd)
                 ) {
                     items(filteredRooms, key = { it.roomId }) { room ->
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(16.dp))
+                                .clip(DesignTokens.CardShape)
                                 .background(Color(0xFF0F172A))
                                 .border(
-                                    1.dp,
-                                    if (room.activeNow) Color(0xFF34D399).copy(alpha = 0.4f) else Color.White.copy(alpha = 0.08f),
-                                    RoundedCornerShape(16.dp)
+                                    DesignTokens.SubtleBorderWidth,
+                                    if (room.activeNow) Color(0xFF34D399).copy(alpha = 0.4f) else DesignTokens.SubtleBorderColor,
+                                    DesignTokens.CardShape
                                 )
-                                .clip(RoundedCornerShape(16.dp))
-                        .clickable { openRoomStealth(room) }
-                                .padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                .clickable { openRoomStealth(room) }
+                                .padding(DesignTokens.SpaceLg),
+                            verticalArrangement = Arrangement.spacedBy(DesignTokens.SpaceSm)
                         ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),

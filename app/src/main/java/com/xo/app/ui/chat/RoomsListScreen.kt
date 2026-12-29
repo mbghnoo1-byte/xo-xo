@@ -42,6 +42,7 @@ import com.xo.app.data.PreferencesStore
 import com.xo.app.data.SavedRoom
 import com.xo.app.data.SavedRoomsStore
 import com.xo.app.data.deleteRoomLocalCache
+import com.xo.app.ui.theme.DesignTokens
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -73,9 +74,9 @@ fun RoomsListScreen(
     var actionRoom by remember { mutableStateOf<SavedRoom?>(null) }
     var showDeleteConfirm by remember { mutableStateOf<SavedRoom?>(null) }
 
-    val bg = Color(0xFF0B141A)
-    val surface = Color(0xFF17212B)
-    val accent = Color(0xFF38BDF8)
+    val bg = DesignTokens.ChatBg
+    val surface = DesignTokens.ChatSurface
+    val accent = DesignTokens.ChatAccent
 
     fun reloadRooms() {
         rooms = SavedRoomsStore.loadRooms(context)
@@ -223,8 +224,8 @@ fun RoomsListScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(padding)
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                    .padding(horizontal = DesignTokens.SpaceMd, vertical = DesignTokens.SpaceSm),
+                verticalArrangement = Arrangement.spacedBy(DesignTokens.SpaceSm)
             ) {
                 items(rooms, key = { it.roomId }) { room ->
                     val timeStr = remember(room.lastTimestamp) {
@@ -234,9 +235,10 @@ fun RoomsListScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
+                            .animateItemPlacement()
+                            .clip(DesignTokens.CardShape)
                             .background(surface)
-                            .border(0.7.dp, Color.White.copy(alpha = 0.06f), RoundedCornerShape(16.dp))
+                            .border(DesignTokens.SubtleBorderWidth, DesignTokens.SubtleBorderColor, DesignTokens.CardShape)
                             .combinedClickable(
                                 onClick = {
                                     prefs.currentRoomPin = room.secretPinOrKey

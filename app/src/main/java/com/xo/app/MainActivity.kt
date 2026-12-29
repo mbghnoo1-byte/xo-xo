@@ -11,11 +11,12 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -157,9 +158,15 @@ class MainActivity : ComponentActivity() {
                     AnimatedContent(
                         targetState = rootMode,
                         transitionSpec = {
-                            (fadeIn(spring(stiffness = Spring.StiffnessMediumLow)) +
-                                scaleIn(initialScale = 0.96f, animationSpec = spring(stiffness = Spring.StiffnessMediumLow))) togetherWith
-                                fadeOut(spring(stiffness = Spring.StiffnessMedium))
+                            val forward = targetState.ordinal >= initialState.ordinal
+                            (slideInHorizontally(
+                                animationSpec = tween(260, easing = FastOutSlowInEasing)
+                            ) { fullWidth -> if (forward) fullWidth / 4 else -fullWidth / 4 } +
+                                fadeIn(tween(240))) togetherWith
+                                (slideOutHorizontally(
+                                    animationSpec = tween(220, easing = FastOutSlowInEasing)
+                                ) { fullWidth -> if (forward) -fullWidth / 4 else fullWidth / 4 } +
+                                    fadeOut(tween(200)))
                         },
                         label = "rootTransition"
                     ) { mode ->
