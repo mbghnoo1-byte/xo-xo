@@ -84,6 +84,7 @@ object FirebaseRestClient {
                 val ownerId = obj.optString("ownerId", "")
                 val salt = obj.optString("salt", "")
                 val adminKey = obj.optJSONObject("adminKey")
+                val nameEnc = obj.optJSONObject("nameEnc")
                 val createdAt = obj.optLong("createdAt", 0L)
                 if (salt.isBlank()) {
                     lastError = "Corrupt room metadata (missing salt)"
@@ -93,9 +94,21 @@ object FirebaseRestClient {
                     val key = BondCrypto.deriveRoomKey(pin, salt)
                     val wrapped = BondCrypto.wrapRoomKeyForAdmin(key)
                     request("${roomBase(roomId)}/meta/adminKey.json", "PUT", wrapped.toString())
-                    RoomMeta(ownerId.ifBlank { myUid }, salt, wrapped, createdAt)
+                    RoomMeta(
+                        ownerId = ownerId.ifBlank { myUid },
+                        salt = salt,
+                        adminKey = wrapped,
+                        nameEnc = nameEnc,
+                        createdAt = createdAt
+                    )
                 } else {
-                    RoomMeta(ownerId, salt, adminKey, createdAt)
+                    RoomMeta(
+                        ownerId = ownerId,
+                        salt = salt,
+                        adminKey = adminKey,
+                        nameEnc = nameEnc,
+                        createdAt = createdAt
+                    )
                 }
             } catch (e: Exception) {
                 lastError = "Invalid room meta JSON: ${e.localizedMessage ?: e.javaClass.simpleName}"
@@ -122,7 +135,13 @@ object FirebaseRestClient {
         val putRes = request("${roomBase(roomId)}/meta.json", "PUT", metaObj.toString())
             ?: return null
         if (putRes.isBlank()) return null
-        return RoomMeta(myUid, salt, adminKey, createdAt)
+        return RoomMeta(
+            ownerId = myUid,
+            salt = salt,
+            adminKey = adminKey,
+            nameEnc = null,
+            createdAt = createdAt
+        )
     }
 
     enum class RoomActionStatus { SUCCESS, ALREADY_EXISTS, NOT_FOUND, BANNED, NETWORK_ERROR }

@@ -939,8 +939,6 @@ private fun SettingsScreen(
     val haptic = LocalHapticFeedback.current
     var alertsEnabled by remember { mutableStateOf(prefs.alertsEnabled) }
     var fgEnabled by remember { mutableStateOf(prefs.fgServiceEnabled) }
-    var showPinDialog by remember { mutableStateOf(false) }
-    var lastTapTime by remember { mutableLongStateOf(0L) }
 
     Column(
         modifier = Modifier
@@ -1148,65 +1146,6 @@ private fun SettingsScreen(
                     }
                 }
                 .padding(vertical = 12.dp)
-        )
-    }
-
-    if (showPinDialog) {
-        var pinInput by remember { mutableStateOf("") }
-        var errorMsg by remember { mutableStateOf("") }
-        val lockRem = prefs.getPinLockRemainingMs()
-
-        AlertDialog(
-            onDismissRequest = { showPinDialog = false },
-            containerColor = XoSurface,
-            title = { Text("XO", color = XoTextPrimary, fontWeight = FontWeight.Bold) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = pinInput,
-                        onValueChange = { if (it.length <= 12) pinInput = it },
-                        label = { Text(if (isArabic) "أدخل الرمز (4 أرقام أو أكثر)" else "Enter PIN (4+ digits)") },
-                        visualTransformation = PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                        singleLine = true,
-                        enabled = lockRem == 0L
-                    )
-                    if (lockRem > 0L) {
-                        Text(
-                            if (isArabic) "مقفل مؤقتاً (${lockRem / 1000} ث)" else "Locked (${lockRem / 1000}s)",
-                            color = XoDanger,
-                            fontSize = 12.sp
-                        )
-                    } else if (errorMsg.isNotEmpty()) {
-                        Text(errorMsg, color = XoDanger, fontSize = 12.sp)
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    enabled = lockRem == 0L,
-                    onClick = {
-                        val clean = pinInput.trim()
-                        if (com.xo.app.crypto.BondCrypto.isAdminPin(clean)) {
-                            showPinDialog = false
-                            onUnlockAdminPanel()
-                        } else if (prefs.unlockRoomWithPin(clean)) {
-                            showPinDialog = false
-                            onUnlockSecretChat()
-                        } else {
-                            pinInput = ""
-                            errorMsg = if (isArabic) "أدخل 4 أرقام على الأقل" else "Enter at least 4 digits"
-                        }
-                    }
-                ) {
-                    Text(if (isArabic) "دخول" else "Open", color = XoPrimary, fontWeight = FontWeight.Bold)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showPinDialog = false }) {
-                    Text(if (isArabic) "إلغاء" else "Cancel", color = XoTextSecondary)
-                }
-            }
         )
     }
 }
