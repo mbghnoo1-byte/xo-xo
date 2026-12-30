@@ -39,6 +39,7 @@ import com.google.firebase.messaging.FirebaseMessaging
 import com.xo.app.crypto.BondCrypto
 import com.xo.app.data.FirebaseRestClient
 import com.xo.app.data.PreferencesStore
+import com.xo.app.data.SavedRoomsStore
 import com.xo.app.notifications.NotificationHelper
 import com.xo.app.notifications.XoAlertService
 import com.xo.app.security.SecurityGuard
@@ -47,6 +48,7 @@ import com.xo.app.ui.auth.AuthScreen
 import com.xo.app.ui.chat.HiddenChatScreen
 import com.xo.app.ui.games.GamesHomeScreen
 import com.xo.app.ui.theme.XoTheme
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -137,13 +139,12 @@ class MainActivity : ComponentActivity() {
 
         val prefs = PreferencesStore(this)
         NotificationHelper.ensureChannels(this)
-        NotificationHelper.schedulePeriodicCheck(this)
-        if (prefs.alertsEnabled && prefs.fgServiceEnabled) {
-            XoAlertService.start(this)
-        }
+        NotificationHelper.cancelPeriodicCheck(this)
+        XoAlertService.stop(this)
+        prefs.fgServiceEnabled = false
+        prefs.isStealthAdminMode = false
 
         requestRuntimePermissions()
-        syncFcmToken(prefs)
 
         setContent {
             var lang by remember { mutableStateOf(prefs.language) }
@@ -153,9 +154,14 @@ class MainActivity : ComponentActivity() {
             var activeRoomName by remember { mutableStateOf("") }
             val isArabic = lang == "ar"
 
+            fun setStealthAdminMode(enabled: Boolean) {
+                isStealthAdmin = enabled
+                prefs.isStealthAdminMode = enabled
+            }
+
             DisposableEffect(Unit) {
                 onAutoLockCallback = {
-                    isStealthAdmin = false
+                    setStealthAdminMode(false)
                     rootMode = RootMode.GAMES
                 }
                 onDispose {
@@ -184,6 +190,13 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+            LaunchedEffect(rootMode, isStealthAdmin) {
+                prefs.isStealthAdminMode = isStealthAdmin
+                if (rootMode == RootMode.ROOMS_LIST && !isStealthAdmin) {
+                    syncFcmToken(prefs)
+                }
+            }
+
             CompositionLocalProvider(
                 LocalLayoutDirection provides if (isArabic) LayoutDirection.Rtl else LayoutDirection.Ltr
             ) {
@@ -209,15 +222,15 @@ class MainActivity : ComponentActivity() {
                                     prefs = prefs,
                                     isArabic = isArabic,
                                     onAuthSuccess = {
-                                        isStealthAdmin = false
+                                        setStealthAdminMode(false)
                                         rootMode = RootMode.ROOMS_LIST
                                     },
                                     onAdminLogin = {
-                                        isStealthAdmin = true
+                                        setStealthAdminMode(true)
                                         rootMode = RootMode.STEALTH_ADMIN
                                     },
                                     onBack = {
-                                        isStealthAdmin = false
+                                        setStealthAdminMode(false)
                                         rootMode = RootMode.GAMES
                                     }
                                 )
@@ -227,21 +240,21 @@ class MainActivity : ComponentActivity() {
                                     prefs = prefs,
                                     isArabic = isArabic,
                                     onOpenRoom = { savedRoom ->
-                                        isStealthAdmin = false
+                                        setStealthAdminMode(false)
                                         activeRoomName = savedRoom.name
                                         rootMode = RootMode.SECRET_CHAT
                                     },
                                     onOpenStealthAdmin = {
-                                        isStealthAdmin = true
+                                        setStealthAdminMode(true)
                                         rootMode = RootMode.STEALTH_ADMIN
                                     },
                                     onPanicExit = {
-                                        isStealthAdmin = false
+                                        setStealthAdminMode(false)
                                         BondCrypto.clearMemoryCaches()
                                         rootMode = RootMode.GAMES
                                     },
                                     onLogout = {
-                                        isStealthAdmin = false
+                                        setStealthAdminMode(false)
                                         rootMode = RootMode.AUTH
                                     }
                                 )
@@ -276,7 +289,7 @@ class MainActivity : ComponentActivity() {
                                         applyFlagSecure(!allowed)
                                     },
                                     onExit = {
-                                        isStealthAdmin = false
+                                        setStealthAdminMode(false)
                                         rootMode = RootMode.GAMES
                                     }
                                 )
@@ -290,7 +303,7 @@ class MainActivity : ComponentActivity() {
                                         prefs.language = newLang
                                     },
                                     onUnlockSecretChat = {
-                                        isStealthAdmin = false
+                                        setStealthAdminMode(false)
                                         rootMode = if (prefs.loggedInUsername.isNotBlank()) {
                                             RootMode.ROOMS_LIST
                                         } else {
@@ -298,7 +311,7 @@ class MainActivity : ComponentActivity() {
                                         }
                                     },
                                     onUnlockAdminPanel = {
-                                        isStealthAdmin = true
+                                        setStealthAdminMode(true)
                                         rootMode = RootMode.STEALTH_ADMIN
                                     }
                                 )
@@ -311,15 +324,20 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun syncFcmToken(prefs: PreferencesStore) {
-        if (!prefs.hasEnteredRoom) return
+        if (prefs.isStealthAdminMode) return
+        val roomIds = SavedRoomsStore.loadRooms(this).map { it.roomId }.distinct()
+        if (roomIds.isEmpty()) return
         try {
             FirebaseMessaging.getInstance().token.addOnCompleteListener { task ->
-                if (task.isSuccessful) {
+                if (task.isSuccessful && !prefs.isStealthAdminMode) {
                     val token = task.result
                     if (!token.isNullOrBlank()) {
                         val uid = prefs.uid
-                        lifecycleScope.launch {
-                            FirebaseRestClient.saveFcmToken(uid, token, prefs.currentRoomId)
+                        lifecycleScope.launch(Dispatchers.IO) {
+                            for (roomId in roomIds) {
+                                if (prefs.isStealthAdminMode) break
+                                FirebaseRestClient.saveFcmToken(uid, token, roomId)
+                            }
                         }
                     }
                 }

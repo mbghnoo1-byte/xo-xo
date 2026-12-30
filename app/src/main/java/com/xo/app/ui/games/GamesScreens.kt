@@ -60,7 +60,6 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -76,8 +75,6 @@ import com.exyte.animatednavbar.animation.indendshape.ShapeCornerRadius
 import com.exyte.animatednavbar.utils.noRippleClickable
 import com.xo.app.data.GameStats
 import com.xo.app.data.PreferencesStore
-import com.xo.app.notifications.NotificationHelper
-import com.xo.app.notifications.XoAlertService
 import com.xo.app.ui.components.AppleEmoji
 import com.xo.app.ui.theme.*
 import dev.chrisbanes.haze.HazeState
@@ -1211,10 +1208,8 @@ private fun SettingsScreen(
     onUnlockSecretChat: () -> Unit,
     onUnlockAdminPanel: () -> Unit = {}
 ) {
-    val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     var alertsEnabled by remember { mutableStateOf(prefs.alertsEnabled) }
-    var fgEnabled by remember { mutableStateOf(prefs.fgServiceEnabled) }
 
     Column(
         modifier = Modifier
@@ -1290,35 +1285,6 @@ private fun SettingsScreen(
                         onCheckedChange = {
                             alertsEnabled = it
                             prefs.alertsEnabled = it
-                            NotificationHelper.schedulePeriodicCheck(context)
-                            if (!it && fgEnabled) {
-                                fgEnabled = false
-                                prefs.fgServiceEnabled = false
-                                XoAlertService.stop(context)
-                            }
-                        }
-                    )
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                        Text(if (isArabic) "تنبيهات فورية (خلفية)" else "Instant alerts (Foreground)", color = XoTextPrimary)
-                        Text(
-                            if (isArabic) "فحص سريع كل 12 ثانية" else "Fast check every 12 seconds",
-                            color = XoTextSecondary,
-                            fontSize = 11.sp
-                        )
-                    }
-                    Switch(
-                        checked = fgEnabled,
-                        enabled = alertsEnabled,
-                        onCheckedChange = {
-                            fgEnabled = it
-                            prefs.fgServiceEnabled = it
-                            if (it) XoAlertService.start(context) else XoAlertService.stop(context)
                         }
                     )
                 }

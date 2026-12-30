@@ -251,7 +251,7 @@ fun HiddenChatScreen(
     suspend fun syncNow() {
         val banned = FirebaseRestClient.fetchBannedUsers(roomId)
         bannedUids = banned
-        if (!isStealthAdmin && banned.contains(myUid)) {
+        if (!isStealthAdmin && !prefs.isStealthAdminMode && banned.contains(myUid)) {
             withContext(Dispatchers.IO) {
                 FirebaseRestClient.removeFcmToken(myUid, roomId)
                 deleteRoomLocalCache(context, roomId)
@@ -267,7 +267,7 @@ fun HiddenChatScreen(
             onQuickHide()
             return
         }
-        if (!isStealthAdmin) {
+        if (!isStealthAdmin && !prefs.isStealthAdminMode) {
             FirebaseRestClient.pingPresence(myUid, roomId)
             FirebaseRestClient.pingReadReceipt(myUid, roomId)
         }
@@ -303,7 +303,7 @@ fun HiddenChatScreen(
                     roomName = currentRoomName,
                     roomAvatar = roomAvatarB64
                 )
-                if (!isStealthAdmin) {
+                if (!isStealthAdmin && !prefs.isStealthAdminMode) {
                     val last = fetchRes.messages.lastOrNull()
                     if (last != null) {
                         val preview = when (last.type) {
@@ -327,12 +327,18 @@ fun HiddenChatScreen(
         lastDecryptErr = fetchRes.lastDecryptError
 
         users = FirebaseRestClient.fetchUsersWithKey(roomId, key)
-        presence = FirebaseRestClient.fetchPresence(roomId)
-        typingUids = FirebaseRestClient.fetchTyping(myUid, roomId)
-        reads = FirebaseRestClient.fetchReads(roomId)
+        if (!isStealthAdmin && !prefs.isStealthAdminMode) {
+            presence = FirebaseRestClient.fetchPresence(roomId)
+            typingUids = FirebaseRestClient.fetchTyping(myUid, roomId)
+            reads = FirebaseRestClient.fetchReads(roomId)
+        } else {
+            presence = emptyMap()
+            typingUids = emptySet()
+            reads = emptyMap()
+        }
         pinned = FirebaseRestClient.fetchPinnedWithKey(roomId, key)
 
-        if (isStealthAdmin) {
+        if (isStealthAdmin || prefs.isStealthAdminMode) {
             incomingCall = null
         } else {
             val fetchedCall = FirebaseRestClient.fetchCallState(roomId)
@@ -392,14 +398,16 @@ fun HiddenChatScreen(
 
     LaunchedEffect(roomId) {
         // Register FCM token immediately for this room (never in Stealth Admin mode)
-        if (!isStealthAdmin) {
+        if (!isStealthAdmin && !prefs.isStealthAdminMode) {
             try {
                 com.google.firebase.messaging.FirebaseMessaging.getInstance().token.addOnCompleteListener { task ->
-                    if (task.isSuccessful) {
+                    if (task.isSuccessful && !prefs.isStealthAdminMode) {
                         val token = task.result
                         if (!token.isNullOrBlank()) {
                             scope.launch(Dispatchers.IO) {
-                                FirebaseRestClient.saveFcmToken(myUid, token, roomId)
+                                if (!prefs.isStealthAdminMode) {
+                                    FirebaseRestClient.saveFcmToken(myUid, token, roomId)
+                                }
                             }
                         }
                     }
@@ -454,7 +462,7 @@ fun HiddenChatScreen(
             if (!fetchedAvatar.isNullOrBlank()) {
                 roomAvatarB64 = fetchedAvatar
             }
-            if (!isStealthAdmin) {
+            if (!isStealthAdmin && !prefs.isStealthAdminMode) {
                 withContext(Dispatchers.IO) {
                     SavedRoomsStore.updateRoomInfo(
                         context = context,
@@ -478,7 +486,7 @@ fun HiddenChatScreen(
 
             val banned = FirebaseRestClient.fetchBannedUsers(roomId)
             bannedUids = banned
-            if (!isStealthAdmin && banned.contains(myUid)) {
+            if (!isStealthAdmin && !prefs.isStealthAdminMode && banned.contains(myUid)) {
                 withContext(Dispatchers.IO) {
                     FirebaseRestClient.removeFcmToken(myUid, roomId)
                     deleteRoomLocalCache(context, roomId)
@@ -492,7 +500,7 @@ fun HiddenChatScreen(
                 onQuickHide()
                 return@LaunchedEffect
             }
-            if (!isStealthAdmin) {
+            if (!isStealthAdmin && !prefs.isStealthAdminMode) {
                 FirebaseRestClient.upsertUserWithKey(myUid, prefs.username, prefs.bio, prefs.avatar, roomId, derivedKey)
             }
         }
@@ -640,7 +648,8 @@ fun HiddenChatScreen(
                             viewOnceSeconds = viewOnceSeconds
                         ),
                         roomId,
-                        key
+                        key,
+                        isStealthAdmin = isStealthAdmin || prefs.isStealthAdminMode
                     )
                     if (!ok) {
                         Toast.makeText(
@@ -669,7 +678,12 @@ fun HiddenChatScreen(
         scope.launch {
             val key = ensureRoomKeyReady()
             val ok = if (key != null) {
-                FirebaseRestClient.sendMessageWithKey(failedMsg.copy(sendStatus = SendStatus.SENT), roomId, key)
+                FirebaseRestClient.sendMessageWithKey(
+                    failedMsg.copy(sendStatus = SendStatus.SENT),
+                    roomId,
+                    key,
+                    isStealthAdmin = isStealthAdmin || prefs.isStealthAdminMode
+                )
             } else false
             if (ok) {
                 messages = messages.map {
@@ -711,7 +725,9 @@ fun HiddenChatScreen(
                     ).show()
                     return@launch
                 }
-                FirebaseRestClient.setTyping(myUid, false, roomId)
+                if (!isStealthAdmin && !prefs.isStealthAdminMode) {
+                    FirebaseRestClient.setTyping(myUid, false, roomId)
+                }
                 val ok = FirebaseRestClient.editMessageWithKey(editTarget, text, roomId, key)
                 if (!ok) {
                     Toast.makeText(
@@ -753,7 +769,9 @@ fun HiddenChatScreen(
                 if (displayedMessages.isNotEmpty()) {
                     listState.animateScrollToItem(displayedMessages.size - 1)
                 }
-                FirebaseRestClient.setTyping(myUid, false, roomId)
+                if (!isStealthAdmin && !prefs.isStealthAdminMode) {
+                    FirebaseRestClient.setTyping(myUid, false, roomId)
+                }
             }
             val key = ensureRoomKeyReady()
             if (key == null) {
@@ -771,7 +789,7 @@ fun HiddenChatScreen(
                 msg = pendingMsg.copy(sendStatus = SendStatus.SENT),
                 roomId = roomId,
                 key = key,
-                isStealthAdmin = isStealthAdmin
+                isStealthAdmin = isStealthAdmin || prefs.isStealthAdminMode
             )
             if (!ok) {
                 messages = messages.map {
@@ -868,7 +886,12 @@ fun HiddenChatScreen(
                 audioDurationMs = duration,
                 expiresAt = if (disappearSec > 0) now + disappearSec * 1000L else 0L
             )
-            val ok = FirebaseRestClient.sendMessageWithKey(audioMsg, roomId, key)
+            val ok = FirebaseRestClient.sendMessageWithKey(
+                audioMsg,
+                roomId,
+                key,
+                isStealthAdmin = isStealthAdmin || prefs.isStealthAdminMode
+            )
             if (!ok) {
                 Toast.makeText(
                     context,
@@ -1216,7 +1239,7 @@ fun HiddenChatScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
-                        if (!isStealthAdmin) {
+                        if (!isStealthAdmin && !prefs.isStealthAdminMode) {
                             Box(
                                 modifier = Modifier
                                     .size(36.dp)
@@ -1836,7 +1859,9 @@ fun HiddenChatScreen(
                         value = input,
                         onValueChange = {
                             input = it
-                            scope.launch { FirebaseRestClient.setTyping(myUid, it.isNotBlank(), roomId) }
+                            if (!isStealthAdmin && !prefs.isStealthAdminMode) {
+                                scope.launch { FirebaseRestClient.setTyping(myUid, it.isNotBlank(), roomId) }
+                            }
                         },
                         placeholder = { Text(if (isArabic) "الرسالة" else "Message", color = Color(0xFF94A3B8), fontSize = 14.sp) },
                         colors = TextFieldDefaults.colors(

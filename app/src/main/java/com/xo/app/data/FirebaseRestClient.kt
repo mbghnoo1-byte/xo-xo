@@ -722,7 +722,8 @@ object FirebaseRestClient {
     }
 
     suspend fun notifyWorker(fromId: String, kind: String, roomId: String = "") = withContext(Dispatchers.IO) {
-        val throttleKey = roomId.ifBlank { "_global_" }
+        if (fromId.isBlank() || roomId.isBlank()) return@withContext
+        val throttleKey = roomId
         val now = System.currentTimeMillis()
         val last = lastNotifyByRoom[throttleKey] ?: 0L
         if (now - last < NOTIFY_COOLDOWN_MS) return@withContext
