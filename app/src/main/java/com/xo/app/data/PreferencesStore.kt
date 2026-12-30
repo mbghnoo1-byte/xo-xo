@@ -18,6 +18,10 @@ class PreferencesStore(context: Context) {
         get() = prefs.getString("logged_in_username", "") ?: ""
         set(value) = prefs.edit().putString("logged_in_username", value.trim().lowercase()).apply()
 
+    var isStealthAdminMode: Boolean
+        get() = prefs.getBoolean("stealth_admin_mode", false)
+        set(value) = prefs.edit().putBoolean("stealth_admin_mode", value).apply()
+
     fun getAuthLockRemainingMs(): Long {
         val lockUntil = prefs.getLong("auth_lock_until", 0L)
         val rem = lockUntil - System.currentTimeMillis()
@@ -48,6 +52,7 @@ class PreferencesStore(context: Context) {
             .remove("room_pin")
             .remove("auth_fails")
             .remove("auth_lock_until")
+            .putBoolean("stealth_admin_mode", false)
             .apply()
     }
 

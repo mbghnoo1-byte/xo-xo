@@ -103,14 +103,20 @@ fun RoomsListScreen(
         reloadRooms()
     }
 
-    fun registerFcmForRoom(roomId: String) {
+    fun registerFcmForSavedRooms() {
+        if (prefs.isStealthAdminMode) return
+        val roomIds = SavedRoomsStore.loadRooms(context).map { it.roomId }.distinct()
+        if (roomIds.isEmpty()) return
         try {
             FirebaseMessaging.getInstance().token.addOnCompleteListener { task ->
-                if (task.isSuccessful) {
+                if (task.isSuccessful && !prefs.isStealthAdminMode) {
                     val token = task.result
                     if (!token.isNullOrBlank()) {
                         scope.launch(Dispatchers.IO) {
-                            FirebaseRestClient.saveFcmToken(myUid, token, roomId)
+                            for (roomId in roomIds) {
+                                if (prefs.isStealthAdminMode) break
+                                FirebaseRestClient.saveFcmToken(myUid, token, roomId)
+                            }
                         }
                     }
                 }
@@ -289,7 +295,7 @@ fun RoomsListScreen(
                             .combinedClickable(
                                 onClick = {
                                     prefs.currentRoomPin = room.secretPinOrKey
-                                    registerFcmForRoom(room.roomId)
+                                    registerFcmForSavedRooms()
                                     onOpenRoom(room)
                                 },
                                 onLongClick = {
@@ -463,7 +469,7 @@ fun RoomsListScreen(
                                         SavedRoomsStore.upsertRoom(context, saved)
                                         syncRoomsToAccount()
                                         prefs.currentRoomPin = cleanPin
-                                        registerFcmForRoom(roomId)
+                                        registerFcmForSavedRooms()
                                         reloadRooms()
                                         showAddSheet = false
                                         onOpenRoom(saved)
@@ -514,7 +520,7 @@ fun RoomsListScreen(
                                         SavedRoomsStore.upsertRoom(context, saved)
                                         syncRoomsToAccount()
                                         prefs.currentRoomPin = cleanPin
-                                        registerFcmForRoom(roomId)
+                                        registerFcmForSavedRooms()
                                         reloadRooms()
                                         showAddSheet = false
                                         onOpenRoom(saved)

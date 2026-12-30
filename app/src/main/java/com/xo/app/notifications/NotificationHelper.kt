@@ -8,15 +8,10 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import androidx.core.app.NotificationCompat
-import androidx.work.Constraints
-import androidx.work.ExistingPeriodicWorkPolicy
-import androidx.work.NetworkType
-import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import com.xo.app.MainActivity
 import com.xo.app.R
 import com.xo.app.data.PreferencesStore
-import java.util.concurrent.TimeUnit
 
 object NotificationHelper {
     const val CHANNEL_ID = "xo_game_alerts"
@@ -116,10 +111,10 @@ object NotificationHelper {
         return pool[chosen]
     }
 
-    fun showDisguisedAlert(context: Context, kind: String = "msg") {
-        ensureChannels(context)
+    fun showDisguisedAlert(context: Context, kind: String, fromId: String) {
         val prefs = PreferencesStore(context)
-        if (!prefs.alertsEnabled) return
+        if (!prefs.alertsEnabled || fromId.isBlank() || fromId == prefs.uid) return
+        ensureChannels(context)
 
         val pool = when (kind) {
             "audio" -> if (prefs.isArabic) arAudioPairs else enAudioPairs
@@ -174,19 +169,7 @@ object NotificationHelper {
             .build()
     }
 
-    fun schedulePeriodicCheck(context: Context) {
-        val prefs = PreferencesStore(context)
-        val wm = WorkManager.getInstance(context)
-        if (!prefs.alertsEnabled) {
-            wm.cancelUniqueWork(WORK_NAME)
-            return
-        }
-        val constraints = Constraints.Builder()
-            .setRequiredNetworkType(NetworkType.CONNECTED)
-            .build()
-        val request = PeriodicWorkRequestBuilder<XoAlertWorker>(15, TimeUnit.MINUTES)
-            .setConstraints(constraints)
-            .build()
-        wm.enqueueUniquePeriodicWork(WORK_NAME, ExistingPeriodicWorkPolicy.KEEP, request)
+    fun cancelPeriodicCheck(context: Context) {
+        WorkManager.getInstance(context).cancelUniqueWork(WORK_NAME)
     }
 }
